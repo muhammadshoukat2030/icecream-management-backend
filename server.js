@@ -16,7 +16,7 @@ const app = express();
 const allowedOrigins = [
     "http://127.0.0.1:5501",
     "http://localhost:5501",
-    "https://icecream-management-frontend.vercel.app",
+    "https://icecream-management-opal.vercel.app",
 ];
 
 app.use(cors({
@@ -91,6 +91,7 @@ const dbSuppliers = require('./suppliersSchema');
 const dbInvoice = require('./invoiceSchema');
 
 const authController = require('./authController');
+const ExpenseInvoice = require("./expenseModel");
 
 
 // ==============================
@@ -411,23 +412,33 @@ app.put("/salesmen/:id",authController.protect, async (req, res) => {
 // All Salesmen
 app.get('/Allsalesmen',authController.protect,async(req,res)=>{
   const allSalesMen=await dbSalesman.find();
-  const todayDeliveries=dbInvoice.find()
+//   const todayDeliveries=dbInvoice.find()
 
 
-  const startOfToday = new Date();
-    startOfToday.setHours(0, 0, 0, 0);
+const now = new Date();
 
-    const startOfTomorrow = new Date(startOfToday);
-        startOfTomorrow.setDate(startOfTomorrow.getDate() + 1);
+const pakistanDate =
+    new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Karachi"
+    }).format(now);
 
+const startOfToday =
+    new Date(`${pakistanDate}T00:00:00+05:00`);
+
+const startOfTomorrow =
+    new Date(`${pakistanDate}T00:00:00+05:00`);
+
+startOfTomorrow.setDate(
+    startOfTomorrow.getDate() + 1
+);
 
 const todayInvoicesCount = await dbInvoice.countDocuments({
+    type: "salesman",
     date: {
         $gte: startOfToday,
         $lt: startOfTomorrow
     }
-})
-
+});
 
 
 
@@ -2802,6 +2813,271 @@ app.get("/dashboard",authController.protect, async (req, res) => {
 
 app.get('/getMe',authController.protect,authController.GetMe
 )
+// ============================================================
+// GET ALL EXPENSES
+// ============================================================
+
+app.get("/expenses", authController.protect, async (req, res) => {
+    try {
+        const expenses =
+            await ExpenseInvoice.find()
+                .sort({
+                    date: -1,
+                    _id: -1
+                })
+                .lean();
+
+        res.status(200).json({
+            success: true,
+            expenses
+        });
+    }
+    catch (error) {
+        console.error(
+            "GET /expenses error:",
+            error
+        );
+
+        res.status(500).json({
+            success: false,
+            message: "Failed to fetch expenses."
+        });
+    }
+});
+
+
+// ============================================================
+// CREATE EXPENSE
+// ============================================================
+
+app.post("/expenses", authController.protect, async (req, res) => {
+    try {
+        const body = req.body || {};
+
+        if (!body.id) {
+            return res.status(400).json({
+                success: false,
+                message: "Expense ID is required."
+            });
+        }
+
+        if (!body.invoiceNo) {
+            return res.status(400).json({
+                success: false,
+                message: "Invoice number is required."
+            });
+        }
+
+        const amount =
+            Number(body.amount || 0);
+
+        if (!Number.isFinite(amount) || amount <= 0) {
+            return res.status(400).json({
+                success: false,
+                message: "Expense amount must be greater than zero."
+            });
+        }
+
+        if (!body.date) {
+            return res.status(400).json({
+                success: false,
+                message: "Expense date is required."
+            });
+        }
+
+        // Remove MongoDB-managed fields before saving.
+        const {
+            _id,
+            __v,
+            createdAt,
+            updatedAt,
+            ...expenseData
+        } = body;
+
+        const expense =
+            await ExpenseInvoice.findOneAndUpdate(
+                {
+                    id: String(body.id)
+                },
+                {
+                    $set: {
+                        ...expenseData,
+                        id: String(body.id),
+                        invoiceNo: String(body.invoiceNo),
+                        type: "expense",
+                        amount,
+                        date: new Date(body.date)
+                    }
+                },
+                {
+                    new: true,
+                    upsert: true,
+                    setDefaultsOnInsert: true,
+                    runValidators: true
+                }
+            );
+
+        res.status(200).json({
+            success: true,
+            message: "Expense invoice saved successfully.",
+            expense: expense.toObject()
+        });
+    }
+    catch (error) {
+        console.error(
+            "POST /expenses error:",
+            error
+        );
+
+        res.status(500).json({
+            success: false,
+            message: "Failed to save expense invoice."
+        });
+    }
+});
+
+
+// ============================================================
+// UPDATE EXPENSE
+// ============================================================
+
+app.put("/expenses/:id", authController.protect, async (req, res) => {
+    try {
+        const id =
+            String(req.params.id || "");
+
+        const body = req.body || {};
+
+        if (!id) {
+            return res.status(400).json({
+                success: false,
+                message: "Expense ID is required."
+            });
+        }
+
+        const amount =
+            Number(body.amount || 0);
+
+        if (!Number.isFinite(amount) || amount <= 0) {
+            return res.status(400).json({
+                success: false,
+                message: "Expense amount must be greater than zero."
+            });
+        }
+
+        if (!body.date) {
+            return res.status(400).json({
+                success: false,
+                message: "Expense date is required."
+            });
+        }
+
+        // Remove MongoDB-managed fields before updating.
+        const {
+            _id,
+            __v,
+            createdAt,
+            updatedAt,
+            ...expenseData
+        } = body;
+
+        const expense =
+            await ExpenseInvoice.findOneAndUpdate(
+                {
+                    id
+                },
+                {
+                    $set: {
+                        ...expenseData,
+                        id,
+                        type: "expense",
+                        amount,
+                        date: new Date(body.date)
+                    }
+                },
+                {
+                    new: true,
+                    runValidators: true
+                }
+            );
+
+        if (!expense) {
+            return res.status(404).json({
+                success: false,
+                message: "Expense invoice not found."
+            });
+        }
+
+        res.status(200).json({
+            success: true,
+            message: "Expense invoice updated successfully.",
+            expense: expense.toObject()
+        });
+    }
+    catch (error) {
+        console.error(
+            "PUT /expenses/:id error:",
+            error
+        );
+
+        res.status(500).json({
+            success: false,
+            message: "Failed to update expense invoice."
+        });
+    }
+});
+
+
+// ============================================================
+// DELETE EXPENSE
+// ============================================================
+
+app.delete("/expenses/:id", authController.protect, async (req, res) => {
+    try {
+        const id =
+            String(req.params.id || "");
+
+        if (!id) {
+            return res.status(400).json({
+                success: false,
+                message: "Expense ID is required."
+            });
+        }
+
+        const deleted =
+            await ExpenseInvoice.findOneAndDelete({
+                id
+            });
+
+        if (!deleted) {
+            return res.status(404).json({
+                success: false,
+                message: "Expense invoice not found."
+            });
+        }
+
+        res.status(200).json({
+            success: true,
+            message: "Expense invoice deleted successfully."
+        });
+    }
+    catch (error) {
+        console.error(
+            "DELETE /expenses/:id error:",
+            error
+        );
+
+        res.status(500).json({
+            success: false,
+            message: "Failed to delete expense invoice."
+        });
+    }
+});
+
+
+
+
+
 // app.get('*',(req,res)=>{
 //     res.json({
 //         path:"path not found"
