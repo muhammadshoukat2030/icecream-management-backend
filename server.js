@@ -1717,7 +1717,8 @@ app.put(
              * dynamicComission commission.
              */
             const commission =
-                commissionableAmount *Number(invoice.dynamicComission);
+                commissionableAmount *
+                Number(invoice.dynamicComission);
 
 
             // ========================================
@@ -1765,7 +1766,416 @@ app.put(
 
 
             // ========================================
-            // 13. UPDATE INVOICE
+            // 13. PREPARE STOCK OPERATIONS
+            //
+            // IMPORTANT:
+            // Old return comes from the OLD INVOICE ITEM.
+            //
+            // Salesman:
+            // newReturn > oldReturn
+            // stock increases
+            //
+            // newReturn < oldReturn
+            // stock decreases
+            //
+            // Supplier:
+            // newReturn > oldReturn
+            // stock decreases
+            //
+            // newReturn < oldReturn
+            // stock increases
+            // ========================================
+
+            const stockOperations = [];
+
+            for (
+                const updatedItem
+                of updatedItems
+            ) {
+
+                const oldItem =
+                    oldItems.find(
+                        item =>
+                            Number(item.productId) ===
+                            Number(updatedItem.productId)
+                    );
+
+
+                const product =
+                    await dbProduct.findOne({
+                        id: updatedItem.productId
+                    });
+
+
+                if (!product) {
+
+                    console.log(
+                        "Product not found:",
+                        updatedItem.productId
+                    );
+
+                    continue;
+                }
+
+
+                // --------------------------------
+                // OLD RETURN
+                // --------------------------------
+                //
+                // Use the return quantity from
+                // the existing invoice being edited.
+                //
+                // Do NOT use product.lastReturn here
+                // because lastReturn belongs to the
+                // product and can be affected by another
+                // invoice.
+                // --------------------------------
+
+                const oldReturn =
+                    Number(
+                        oldItem?.returnQuantity || 0
+                    );
+
+
+                // --------------------------------
+                // NEW RETURN
+                // --------------------------------
+
+                const newReturn =
+                    Number(
+                        updatedItem.returnQuantity || 0
+                    );
+
+
+                let stockDifference;
+
+                console.log(
+                    invoice.type
+                );
+
+
+                if (
+                    invoice.type === "supplier"
+                ) {
+
+                    /*
+                     * Supplier:
+                     * Increasing return decreases stock.
+                     */
+                    stockDifference =
+                        oldReturn -
+                        newReturn;
+
+                } else {
+
+                    /*
+                     * Salesman:
+                     * Increasing return increases stock.
+                     */
+                    stockDifference =
+                        newReturn -
+                        oldReturn;
+
+                }
+
+
+                stockOperations.push({
+
+                    productId:
+                        updatedItem.productId,
+
+                    oldReturn:
+                        oldReturn,
+
+                    newReturn:
+                        newReturn,
+
+                    stockDifference:
+                        stockDifference,
+
+                    availableQuantity:
+                        Number(
+                            product.qunatity || 0
+                        ),
+
+                    productName:
+                        product.name ||
+                        updatedItem.productName ||
+                        String(updatedItem.productId)
+
+                });
+
+            }
+
+
+            // ========================================
+            // 14. VALIDATE STOCK BEFORE CHANGING ANYTHING
+            //
+            // If stock is going DOWN, make sure the
+            // currently available quantity is enough.
+            //
+            // No stock updates happen before ALL
+            // validation checks pass.
+            // ========================================
+
+            for (
+                const operation
+                of stockOperations
+            ) {
+
+                if (
+                    operation.stockDifference < 0
+                ) {
+
+                    const requiredQuantity =
+                        Math.abs(
+                            operation.stockDifference
+                        );
+
+
+                    if (
+                        operation.availableQuantity <
+                        requiredQuantity
+                    ) {
+
+                        return res.status(400).json({
+
+                            message:
+                                `Available quantity is less than your return for product "${operation.productName}". Available quantity: ${operation.availableQuantity}, required quantity: ${requiredQuantity}.`
+
+                        });
+
+                    }
+
+                }
+
+            }
+
+
+            // ========================================
+            // 15. UPDATE STOCK
+            //
+            // This happens BEFORE invoice.save().
+            // ========================================
+
+            const appliedStockOperations = [];
+
+            try {
+
+                for (
+                    const operation
+                    of stockOperations
+                ) {
+
+                    let updatedProduct;
+
+
+                    // --------------------------------
+                    // STOCK DECREASE
+                    // --------------------------------
+
+                    if (
+                        operation.stockDifference < 0
+                    ) {
+
+                        const requiredQuantity =
+                            Math.abs(
+                                operation.stockDifference
+                            );
+
+
+                        /*
+                         * Check again atomically while
+                         * updating the product.
+                         *
+                         * This prevents stock from going
+                         * below zero if another request
+                         * changes stock between the first
+                         * validation and this update.
+                         */
+                        updatedProduct =
+                            await dbProduct.findOneAndUpdate(
+
+                                {
+                                    id:
+                                        operation.productId,
+
+                                    qunatity: {
+                                        $gte:
+                                            requiredQuantity
+                                    }
+
+                                },
+
+                                {
+                                    $inc: {
+                                        qunatity:
+                                            operation.stockDifference
+                                    },
+
+                                    $set: {
+                                        lastReturn:
+                                            operation.newReturn
+                                    }
+
+                                },
+
+                                {
+                                    new: true
+                                }
+
+                            );
+
+
+                    } else if (
+                        operation.stockDifference > 0
+                    ) {
+
+                        // --------------------------------
+                        // STOCK INCREASE
+                        // --------------------------------
+
+                        updatedProduct =
+                            await dbProduct.findOneAndUpdate(
+
+                                {
+                                    id:
+                                        operation.productId
+                                },
+
+                                {
+                                    $inc: {
+                                        qunatity:
+                                            operation.stockDifference
+                                    },
+
+                                    $set: {
+                                        lastReturn:
+                                            operation.newReturn
+                                    }
+
+                                },
+
+                                {
+                                    new: true
+                                }
+
+                            );
+
+
+                    } else {
+
+                        // --------------------------------
+                        // NO STOCK CHANGE
+                        // --------------------------------
+
+                        updatedProduct =
+                            await dbProduct.findOneAndUpdate(
+
+                                {
+                                    id:
+                                        operation.productId
+                                },
+
+                                {
+                                    $set: {
+                                        lastReturn:
+                                            operation.newReturn
+                                    }
+
+                                },
+
+                                {
+                                    new: true
+                                }
+
+                            );
+
+                    }
+
+
+                    // --------------------------------
+                    // PRODUCT UPDATE FAILED
+                    // --------------------------------
+
+                    if (!updatedProduct) {
+
+                        throw new Error(
+                            `Unable to update stock for product ${operation.productId}. Available quantity may have changed.`
+                        );
+
+                    }
+
+
+                    appliedStockOperations.push(
+                        operation
+                    );
+
+                }
+
+
+            } catch (
+                stockError
+            ) {
+
+                // --------------------------------
+                // ROLLBACK STOCK CHANGES
+                // --------------------------------
+
+                for (
+                    const operation
+                    of appliedStockOperations
+                ) {
+
+                    try {
+
+                        await dbProduct.findOneAndUpdate(
+
+                            {
+                                id:
+                                    operation.productId
+                            },
+
+                            {
+                                $inc: {
+                                    qunatity:
+                                        -operation.stockDifference
+                                },
+
+                                $set: {
+                                    lastReturn:
+                                        operation.oldReturn
+                                }
+
+                            }
+
+                        );
+
+                    } catch (
+                        rollbackError
+                    ) {
+
+                        console.error(
+                            "Stock rollback error:",
+                            rollbackError
+                        );
+
+                    }
+
+                }
+
+
+                throw stockError;
+
+            }
+
+
+            // ========================================
+            // 16. UPDATE INVOICE
+            //
+            // IMPORTANT:
+            // Stock has already been validated and
+            // updated before saving the invoice.
             // ========================================
 
             invoice.items =
@@ -1793,103 +2203,72 @@ app.put(
                 arrears;
 
 
-            await invoice.save();
-
-
             // ========================================
-            // 14. UPDATE STOCK
-            //
-            // NEW RETURN - OLD RETURN
-            //
-            // Example:
-            // oldReturn = 2
-            // newReturn = 5
-            // stock += 3
-            //
-            // oldReturn = 5
-            // newReturn = 2
-            // stock -= 3
+            // 17. SAVE INVOICE
             // ========================================
 
-            for (const item of invoice.items) {
+            try {
 
-                const product =
-                    await dbProduct.findOne({
-                        id: item.productId
-                    });
+                await invoice.save();
 
+            } catch (
+                invoiceSaveError
+            ) {
 
-                if (!product) {
+                // --------------------------------
+                // ROLLBACK STOCK IF INVOICE SAVE FAILS
+                // --------------------------------
 
-                    console.log(
-                        "Product not found:",
-                        item.productId
-                    );
+                for (
+                    const operation
+                    of stockOperations
+                ) {
 
-                    continue;
-                }
+                    try {
 
+                        await dbProduct.findOneAndUpdate(
 
-                const oldReturn =
-                    Number(product.lastReturn || 0);
-
-                const newReturn =
-                    Number(item.returnQuantity || 0);
-
-
-                let stockDifference;
-                console.log(invoice.type)
-                if(invoice.type=="supplier"){
-                      stockDifference = oldReturn - newReturn;
-                }else{
-                      stockDifference =
-                    newReturn -
-                    oldReturn;
-                }
-
-                if (stockDifference !== 0) {
-
-                    await dbProduct.findOneAndUpdate(
-                        {
-                            id: item.productId
-                        },
-                        {
-                            $inc: {
-                                qunatity:
-                                    stockDifference
+                            {
+                                id:
+                                    operation.productId
                             },
 
-                            $set: {
-                                lastReturn:
-                                    newReturn
-                            }
-                        }
-                    );
+                            {
+                                $inc: {
+                                    qunatity:
+                                        -operation.stockDifference
+                                },
 
-                } else {
+                                $set: {
+                                    lastReturn:
+                                        operation.oldReturn
+                                }
 
-                    /*
-                     * Still keep lastReturn synchronized.
-                     */
-                    await dbProduct.findOneAndUpdate(
-                        {
-                            id: item.productId
-                        },
-                        {
-                            $set: {
-                                lastReturn:
-                                    newReturn
                             }
-                        }
-                    );
+
+                        );
+
+                    } catch (
+                        rollbackError
+                    ) {
+
+                        console.error(
+                            "Stock rollback after invoice save failure:",
+                            rollbackError
+                        );
+
+                    }
 
                 }
+
+
+                throw invoiceSaveError;
 
             }
 
 
             // ========================================
-            // 15. UPDATE PARTY BALANCE
+            // 18. UPDATE PARTY BALANCE
             // ========================================
 
             if (
@@ -1956,14 +2335,22 @@ app.put(
                     "Updated supplier:",
                     updatedSupplier
                 );
-                 console.log("invoice:",invoice.dynamicComission)
-        console.log("latestInvoice",latestInvoice.dynamicComission);
+
+                console.log(
+                    "invoice:",
+                    invoice.dynamicComission
+                );
+
+                console.log(
+                    "latestInvoice",
+                    latestInvoice.dynamicComission
+                );
 
             }
 
 
             // ========================================
-            // 16. RESPONSE
+            // 19. RESPONSE
             // ========================================
 
             return res.json({
@@ -1994,7 +2381,6 @@ app.put(
             });
 
         }
-       
 
     }
 );
