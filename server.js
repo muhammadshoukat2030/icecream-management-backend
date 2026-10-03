@@ -746,294 +746,728 @@ app.get(
 
 
 //upload invoice
-app.post("/invoices",authController.protect, async (req, res) => {
+app.post(
+    "/invoices",
+    authController.protect,
+    async (req, res) => {
 
-    try {
+        try {
 
-        const invoice = req.body;
-
-        console.log("Invoice:", invoice);
-
-
-        // =========================================
-        // 1. Make sure invoice has products
-        // =========================================
-
-        if (!invoice.items || invoice.items.length === 0) {
-
-            return res.status(400).json({
-                message: "Invoice must contain products."
-            });
-
-        }
+            const invoice =
+                req.body;
 
 
-    // =========================================
-// 2. CHECK STOCK / VALIDATE ITEMS
-// =========================================
-
-for (const item of invoice.items) {
-
-    const product = await dbProduct.findOne({
-        id: Number(item.productId)
-    });
-
-    if (!product) {
-
-        return res.status(404).json({
-            message: `Product ${item.productName} not found.`
-        });
-
-    }
-
-    const quantity =
-        Number(item.quantity) || 0;
-
-    const returnedQuantity =
-        Number(item.returnedQuantity || item.returnQuantity) || 0;
+            console.log(
+                "Invoice:",
+                invoice
+            );
 
 
-    // Quantity validation
-    if (quantity < 1) {
+            // =========================================
+            // 1. Make sure invoice has products
+            // =========================================
 
-        return res.status(400).json({
-            message:
-                `${item.productName}: quantity must be at least 1.`
-        });
+            if (
+                !invoice.items ||
+                invoice.items.length === 0
+            ) {
 
-    }
+                return res.status(400).json({
 
+                    message:
+                        "Invoice must contain products."
 
-    // Return validation
-    if (returnedQuantity < 0) {
+                });
 
-        return res.status(400).json({
-            message:
-                `${item.productName}: return quantity cannot be negative.`
-        });
-
-    }
-
-
-    if (returnedQuantity > quantity) {
-
-        return res.status(400).json({
-            message:
-                `${item.productName}: return quantity cannot be greater than quantity.`
-        });
-
-    }
-
-
-    // =========================================
-    // SALESMAN / ISSUE STOCK
-    // =========================================
-
-    if (invoice.type === "salesman") {
-
-        const netQuantity =
-            quantity - returnedQuantity;
-
-        if (Number(product.qunatity) < netQuantity) {
-
-            return res.status(400).json({
-                message:
-                    `${product.name}: only ${product.qunatity   } units available.`
-            });
-
-        }
-
-    }
-
-}
-
-// =========================================
-// 3. UPDATE PRODUCT STOCK
-// =========================================
-
-for (const item of invoice.items) {
-
-    const quantity =
-        Number(item.quantity) || 0;
-
-    const returnedQuantity =
-        Number(item.returnedQuantity || item.returnQuantity) || 0;
-
-
-    // =========================================
-    // SALESMAN / ISSUE STOCK
-    // Decrease stock
-    // =========================================
-
-    if (invoice.type === "salesman") {
-
-        const netQuantity =
-            quantity - returnedQuantity;
-
-        await dbProduct.updateOne(
-            {
-                id: Number(item.productId)
-            },
-            {
-                $inc: {
-                    qunatity: -netQuantity
-                }
             }
-        );
-
-    }
 
 
-    // =========================================
-    // SUPPLIER / PURCHASE STOCK
-    // Increase stock
-    // =========================================
+            // =========================================
+            // INVOICE NUMBER VALIDATION
+            // =========================================
+            //
+            // Both invoice types now use their own
+            // human-readable sequence.
+            //
+            // Salesman:
+            // 1, 2, 3...
+            //
+            // Supplier:
+            // 1, 2, 3...
+            //
+            // Frontend / IndexedDB creates the number.
+            // Backend validates and preserves it.
+            //
+            // Backend does NOT replace the invoice number.
+            // =========================================
 
-    else if (invoice.type === "supplier") {
+            if (
+                invoice.type === "salesman" ||
+                invoice.type === "supplier"
+            ) {
 
-        const netQuantity =
-            quantity - returnedQuantity;
+                const invoiceNo =
+                    Number(
+                        invoice.invoiceNo
+                    );
 
-        await dbProduct.updateOne(
-            {
-                id: Number(item.productId)
-            },
-            {
-                $inc: {
-                    qunatity: netQuantity
-                },
-                $set:{
-                    lastPurchase:new Date().toISOString()
+
+                if (
+                    !Number.isInteger(
+                        invoiceNo
+                    ) ||
+                    invoiceNo < 1
+                ) {
+
+                    return res.status(
+                        400
+                    ).json({
+
+                        success:
+                            false,
+
+                        message:
+                            invoice.type === "supplier"
+                                ? "Purchase invoice number must be a positive integer."
+                                : "Issue Stock invoice number must be a positive integer."
+
+                    });
+
                 }
+
+
+                // Make sure MongoDB receives it as a Number
+                invoice.invoiceNo =
+                    invoiceNo;
+
+
+                // =========================================
+                // CHECK EXISTING INTERNAL INVOICE ID
+                //
+                // Important for offline sync retry.
+                //
+                // If the invoice was already saved but
+                // the frontend did not receive the response,
+                // do NOT process stock again.
+                // =========================================
+
+                const existingInvoice =
+                    await dbInvoice.findOne({
+
+                        id:
+                            Number(
+                                invoice.id
+                            )
+
+                    });
+
+
+                if (
+                    existingInvoice
+                ) {
+
+                    // Same invoice already exists
+                    if (
+                        existingInvoice.type ===
+                            invoice.type &&
+
+                        Number(
+                            existingInvoice.invoiceNo
+                        ) ===
+                        invoiceNo
+                    ) {
+
+                        return res.status(
+                            200
+                        ).json({
+
+                            success:
+                                true,
+
+                            alreadyExists:
+                                true,
+
+                            message:
+                                "Invoice already exists."
+
+                        });
+
+                    }
+
+
+                    // Same internal ID but different invoice
+                    return res.status(
+                        409
+                    ).json({
+
+                        success:
+                            false,
+
+                        message:
+                            "Invoice ID already exists with different invoice data."
+
+                    });
+
+                }
+
+
+                // =========================================
+                // CHECK DUPLICATE HUMAN-READABLE NUMBER
+                // =========================================
+                //
+                // The sequence is independent per type.
+                //
+                // salesman + 1
+                // supplier + 1
+                //
+                // are both valid.
+                // =========================================
+
+                const duplicateInvoice =
+                    await dbInvoice.findOne({
+
+                        type:
+                            invoice.type,
+
+                        invoiceNo:
+                            invoiceNo
+
+                    });
+
+
+                if (
+                    duplicateInvoice
+                ) {
+
+                    return res.status(
+                        409
+                    ).json({
+
+                        success:
+                            false,
+
+                        message:
+                            invoice.type === "supplier"
+                                ? `Purchase invoice number ${invoiceNo} already exists.`
+                                : `Issue Stock invoice number ${invoiceNo} already exists.`
+
+                    });
+
+                }
+
             }
-        );
-
-    }
-
-}
-
-        // =========================================
-        // 4. SAVE INVOICE
-        // =========================================
-        console.log(invoice)
-        await dbInvoice.insertOne(invoice);
 
 
-        // =========================================
-        // 5. UPDATE SALESMAN BALANCE
-        // =========================================
+            // =========================================
+            // 2. CHECK STOCK / VALIDATE ITEMS
+            // =========================================
 
-        if (invoice.type === "salesman") {
+            for (
+                const item
+                of invoice.items
+            ) {
 
-            const updatedSalesman =
-                await dbSalesman.findOneAndUpdate(
+                const product =
+                    await dbProduct.findOne({
 
-                    {
-                        id: Number(invoice.partyId)
-                    },
+                        id:
+                            Number(
+                                item.productId
+                            )
 
-                    {
-                        $set: {
-                            outstandingBalance:
-                                Number(invoice.balance)
+                    });
+
+
+                if (
+                    !product
+                ) {
+
+                    return res.status(
+                        404
+                    ).json({
+
+                        message:
+                            `Product ${item.productName} not found.`
+
+                    });
+
+                }
+
+
+                const quantity =
+                    Number(
+                        item.quantity
+                    ) || 0;
+
+
+                const returnedQuantity =
+                    Number(
+                        item.returnedQuantity ||
+                        item.returnQuantity
+                    ) || 0;
+
+
+                // Quantity validation
+                if (
+                    quantity < 1
+                ) {
+
+                    return res.status(
+                        400
+                    ).json({
+
+                        message:
+                            `${item.productName}: quantity must be at least 1.`
+
+                    });
+
+                }
+
+
+                // Return validation
+                if (
+                    returnedQuantity < 0
+                ) {
+
+                    return res.status(
+                        400
+                    ).json({
+
+                        message:
+                            `${item.productName}: return quantity cannot be negative.`
+
+                    });
+
+                }
+
+
+                if (
+                    returnedQuantity >
+                    quantity
+                ) {
+
+                    return res.status(
+                        400
+                    ).json({
+
+                        message:
+                            `${item.productName}: return quantity cannot be greater than quantity.`
+
+                    });
+
+                }
+
+
+                // =========================================
+                // SALESMAN / ISSUE STOCK
+                // =========================================
+
+                if (
+                    invoice.type ===
+                    "salesman"
+                ) {
+
+                    const netQuantity =
+                        quantity -
+                        returnedQuantity;
+
+
+                    if (
+                        Number(
+                            product.qunatity
+                        ) <
+                        netQuantity
+                    ) {
+
+                        return res.status(
+                            400
+                        ).json({
+
+                            message:
+                                `${product.name}: only ${product.qunatity} units available.`
+
+                        });
+
+                    }
+
+                }
+
+            }
+
+
+            // =========================================
+            // 3. UPDATE PRODUCT STOCK
+            // =========================================
+
+            for (
+                const item
+                of invoice.items
+            ) {
+
+                const quantity =
+                    Number(
+                        item.quantity
+                    ) || 0;
+
+
+                const returnedQuantity =
+                    Number(
+                        item.returnedQuantity ||
+                        item.returnQuantity
+                    ) || 0;
+
+
+                // =========================================
+                // SALESMAN / ISSUE STOCK
+                // Decrease stock
+                // =========================================
+
+                if (
+                    invoice.type ===
+                    "salesman"
+                ) {
+
+                    const netQuantity =
+                        quantity -
+                        returnedQuantity;
+
+
+                    await dbProduct.updateOne(
+                        {
+                            id:
+                                Number(
+                                    item.productId
+                                )
+                        },
+                        {
+                            $inc: {
+                                qunatity:
+                                    -netQuantity
+                            }
                         }
+                    );
+
+                }
+
+
+                // =========================================
+                // SUPPLIER / PURCHASE STOCK
+                // Increase stock
+                // =========================================
+
+                else if (
+                    invoice.type ===
+                    "supplier"
+                ) {
+
+                    const netQuantity =
+                        quantity -
+                        returnedQuantity;
+
+
+                    await dbProduct.updateOne(
+                        {
+                            id:
+                                Number(
+                                    item.productId
+                                )
+                        },
+                        {
+                            $inc: {
+                                qunatity:
+                                    netQuantity
+                            },
+
+                            $set: {
+
+                                lastPurchase:
+                                    new Date().toISOString()
+
+                            }
+
+                        }
+                    );
+
+                }
+
+            }
+
+
+            // =========================================
+            // 4. SAVE INVOICE
+            // =========================================
+
+            console.log(
+                invoice
+            );
+
+
+            await dbInvoice.insertOne(
+                invoice
+            );
+
+
+            // =========================================
+            // 5. UPDATE SALESMAN BALANCE
+            // =========================================
+
+            if (
+                invoice.type ===
+                "salesman"
+            ) {
+
+                const updatedSalesman =
+                    await dbSalesman.findOneAndUpdate(
+
+                        {
+                            id:
+                                Number(
+                                    invoice.partyId
+                                )
+                        },
+
+                        {
+                            $set: {
+
+                                outstandingBalance:
+                                    Number(
+                                        invoice.balance
+                                    )
+
+                            }
+
+                        },
+
+                        {
+                            new: true
+                        }
+
+                    );
+
+
+                console.log(
+                    "Updated salesman:",
+                    updatedSalesman
+                );
+
+            }
+
+
+            // =========================================
+            // UPDATE SUPPLIER BALANCE
+            // =========================================
+
+            if (
+                invoice.type ===
+                "supplier"
+            ) {
+
+                const updatedSupplier =
+                    await dbSuppliers.findOneAndUpdate(
+
+                        {
+                            id:
+                                Number(
+                                    invoice.partyId
+                                )
+                        },
+
+                        {
+                            $set: {
+
+                                outstandingBalance:
+                                    Number(
+                                        invoice.balance
+                                    )
+
+                            }
+
+                        },
+
+                        {
+                            new: true
+                        }
+
+                    );
+
+
+                await dbSuppliers.findOneAndUpdate(
+
+                    {
+                        companyName:
+                            invoice.partyName
                     },
 
                     {
-                        new: true
+                        $inc: {
+
+                            monthlyPurchases:
+                                +invoice.netTotal
+
+                        }
+
                     }
 
                 );
 
+            }
 
 
-            console.log(
-                "Updated salesman:",
-                updatedSalesman
-            );
+            if (
+                invoice.type ===
+                "supplier"
+            ) {
 
-        }
+                await dbSuppliers.findOneAndUpdate(
 
-        if(invoice.type==='supplier'){
-            const updatedSupplier=await dbSuppliers.findOneAndUpdate(
-                     {
-                        id: Number(invoice.partyId)
+                    {
+                        id:
+                            invoice.partyId
                     },
 
                     {
                         $set: {
-                            outstandingBalance:
-                                Number(invoice.balance)
+
+                            lastPayment: {
+
+                                amount:
+                                    Number(
+                                        invoice.netTotal ||
+                                        0
+                                    ),
+
+                                date:
+                                    new Date(
+                                        invoice.date
+                                    ).toISOString()
+
+                            }
+
                         }
-                    },
 
-                    {
-                        new: true
                     }
-            )
 
-            await dbSuppliers.findOneAndUpdate({companyName:invoice.partyName},
-                {
-                    $inc:{
-                        monthlyPurchases:+invoice.netTotal
-                    }
-                }
-            )
-        }
+                );
 
-    
-if (invoice.type === "supplier") {
-
-    await dbSuppliers.findOneAndUpdate(
-        { id: invoice.partyId },
-        {
-            $set: {
-                lastPayment: {
-                    amount: Number(invoice.netTotal || 0),
-                    date: new Date(invoice.date).toISOString()
-                }
             }
+
+
+            // =========================================
+            // 6. SUCCESS
+            // =========================================
+
+            res.status(
+                201
+            ).json({
+
+                success:
+                    true,
+
+                message:
+                    "Invoice created successfully."
+
+            });
+
+
         }
-    );
+        catch (error) {
 
-}
+            console.error(
+                "Invoice creation error:",
+                error
+            );
 
 
+            // =========================================
+            // DUPLICATE KEY
+            //
+            // MongoDB unique index protects:
+            //
+            // salesman + invoiceNo
+            // supplier + invoiceNo
+            //
+            // =========================================
+
+            if (
+                error?.code ===
+                11000
+            ) {
+
+                const duplicateType =
+                    error?.keyValue?.type;
 
 
-        // =========================================
-        // 6. SUCCESS
-        // =========================================
+                if (
+                    duplicateType ===
+                    "supplier"
+                ) {
 
-        res.status(201).json({
+                    return res.status(
+                        409
+                    ).json({
 
-            success: true,
+                        success:
+                            false,
 
-            message: "Invoice created successfully."
+                        message:
+                            "Purchase invoice number already exists."
 
-        });
+                    });
 
+                }
+
+
+                if (
+                    duplicateType ===
+                    "salesman"
+                ) {
+
+                    return res.status(
+                        409
+                    ).json({
+
+                        success:
+                            false,
+
+                        message:
+                            "Issue Stock invoice number already exists."
+
+                    });
+
+                }
+
+
+                return res.status(
+                    409
+                ).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Invoice already exists."
+
+                });
+
+            }
+
+
+            res.status(
+                500
+            ).json({
+
+                success:
+                    false,
+
+                message:
+                    "Failed to create invoice."
+
+            });
+
+        }
 
     }
-    catch (error) {
-
-        console.error(
-            "Invoice creation error:",
-            error
-        );
-
-
-        res.status(500).json({
-
-            success: false,
-
-            message: "Failed to create invoice."
-
-        });
-
-    }
-
-});
+);
 
 
 // getting invoice when someone clicks on the table from frontend
