@@ -16,7 +16,7 @@ const app = express();
 const allowedOrigins = [
     "http://127.0.0.1:5501",
     "http://localhost:5501",
-    "https://icecream-management-frontend.vercel.app",
+    "https://icecream-management-opal.vercel.app",
 ];
 
 app.use(cors({
@@ -92,6 +92,7 @@ const dbInvoice = require('./invoiceSchema');
 
 const authController = require('./authController');
 const ExpenseInvoice = require("./expenseModel");
+const ExpenseProfile = require("./ExpenseProfile");
 
 
 // ==============================
@@ -1468,7 +1469,6 @@ app.post(
 
     }
 );
-
 
 // getting invoice when someone clicks on the table from frontend
 app.get("/invoice/:id",authController.protect,async(req,res)=>{
@@ -3633,269 +3633,1583 @@ app.get("/dashboard",authController.protect, async (req, res) => {
 
 app.get('/getMe',authController.protect,authController.GetMe
 )
+
 // ============================================================
 // GET ALL EXPENSES
 // ============================================================
 
-app.get("/expenses", authController.protect, async (req, res) => {
-    try {
-        const expenses =
-            await ExpenseInvoice.find()
-                .sort({
-                    date: -1,
-                    _id: -1
-                })
-                .lean();
+app.get(
+    "/expenses",
+    authController.protect,
+    async (req, res) => {
 
-        res.status(200).json({
-            success: true,
-            expenses
-        });
-    }
-    catch (error) {
-        console.error(
-            "GET /expenses error:",
-            error
-        );
+        try {
 
-        res.status(500).json({
-            success: false,
-            message: "Failed to fetch expenses."
-        });
+            const expenses =
+                await ExpenseInvoice
+                    .find()
+                    .sort({
+                        date: -1,
+                        _id: -1
+                    })
+                    .lean();
+
+            res.status(200).json({
+                success: true,
+                expenses
+            });
+
+        }
+        catch (error) {
+
+            console.error(
+                "GET /expenses error:",
+                error
+            );
+
+            res.status(500).json({
+                success: false,
+                message:
+                    "Failed to fetch expenses."
+            });
+
+        }
+
     }
-});
+);
 
 
 // ============================================================
 // CREATE EXPENSE
 // ============================================================
 
-app.post("/expenses", authController.protect, async (req, res) => {
-    try {
-        const body = req.body || {};
+app.post(
+    "/expenses",
+    authController.protect,
+    async (req, res) => {
 
-        if (!body.id) {
-            return res.status(400).json({
-                success: false,
-                message: "Expense ID is required."
-            });
-        }
+        try {
 
-        if (!body.invoiceNo) {
-            return res.status(400).json({
-                success: false,
-                message: "Invoice number is required."
-            });
-        }
+            const body =
+                req.body || {};
 
-        const amount =
-            Number(body.amount || 0);
+            let profileId = null;
 
-        if (!Number.isFinite(amount) || amount <= 0) {
-            return res.status(400).json({
-                success: false,
-                message: "Expense amount must be greater than zero."
-            });
-        }
 
-        if (!body.date) {
-            return res.status(400).json({
-                success: false,
-                message: "Expense date is required."
-            });
-        }
+            // ------------------------------------------------
+            // PROFILE VALIDATION
+            // ------------------------------------------------
 
-        // Remove MongoDB-managed fields before saving.
-        const {
-            _id,
-            __v,
-            createdAt,
-            updatedAt,
-            ...expenseData
-        } = body;
+            if (
+                body.profileId !== undefined &&
+                body.profileId !== null &&
+                String(body.profileId).trim() !== ""
+            ) {
 
-        const expense =
-            await ExpenseInvoice.findOneAndUpdate(
-                {
-                    id: String(body.id)
-                },
-                {
-                    $set: {
-                        ...expenseData,
-                        id: String(body.id),
-                        invoiceNo: String(body.invoiceNo),
-                        type: "expense",
-                        amount,
-                        date: new Date(body.date)
-                    }
-                },
-                {
-                    new: true,
-                    upsert: true,
-                    setDefaultsOnInsert: true,
-                    runValidators: true
+                profileId =
+                    String(
+                        body.profileId
+                    ).trim();
+
+
+                let profile;
+
+                try {
+
+                    profile =
+                        await ExpenseProfile.findById(
+                            profileId
+                        );
+
                 }
+                catch (error) {
+
+                    return res.status(400).json({
+                        success: false,
+                        message:
+                            "Invalid expense profile."
+                    });
+
+                }
+
+
+                if (!profile) {
+
+                    return res.status(404).json({
+                        success: false,
+                        message:
+                            "Expense profile not found."
+                    });
+
+                }
+
+
+                // Salary expense must belong to worker
+                if (
+                    body.expenseType === "salary" &&
+                    profile.profileType !== "worker"
+                ) {
+
+                    return res.status(400).json({
+                        success: false,
+                        message:
+                            "Salary expenses must use a worker profile."
+                    });
+
+                }
+
+
+                // General expense must belong to vendor
+                if (
+                    body.expenseType === "general" &&
+                    profile.profileType !== "vendor"
+                ) {
+
+                    return res.status(400).json({
+                        success: false,
+                        message:
+                            "General expenses must use a vendor profile."
+                    });
+
+                }
+
+            }
+
+
+            // ------------------------------------------------
+            // BASIC VALIDATION
+            // ------------------------------------------------
+
+            if (!body.id) {
+
+                return res.status(400).json({
+                    success: false,
+                    message:
+                        "Expense ID is required."
+                });
+
+            }
+
+
+            if (!body.invoiceNo) {
+
+                return res.status(400).json({
+                    success: false,
+                    message:
+                        "Invoice number is required."
+                });
+
+            }
+
+
+            const amount =
+                Number(
+                    body.amount || 0
+                );
+
+
+            if (
+                !Number.isFinite(amount) ||
+                amount <= 0
+            ) {
+
+                return res.status(400).json({
+                    success: false,
+                    message:
+                        "Expense amount must be greater than zero."
+                });
+
+            }
+
+
+            if (!body.date) {
+
+                return res.status(400).json({
+                    success: false,
+                    message:
+                        "Expense date is required."
+                });
+
+            }
+
+
+            // ------------------------------------------------
+            // REMOVE MONGODB-MANAGED FIELDS
+            // ------------------------------------------------
+
+            const {
+                _id,
+                __v,
+                createdAt,
+                updatedAt,
+                ...expenseData
+            } = body;
+
+
+            // ------------------------------------------------
+            // SAVE EXPENSE INVOICE
+            // ------------------------------------------------
+
+            const expense =
+                await ExpenseInvoice
+                    .findOneAndUpdate(
+                        {
+                            id:
+                                String(body.id)
+                        },
+
+                        {
+                            $set: {
+                                ...expenseData,
+
+                                id:
+                                    String(body.id),
+
+                                invoiceNo:
+                                    String(
+                                        body.invoiceNo
+                                    ),
+
+                                type:
+                                    "expense",
+
+                                profileId,
+
+                                amount,
+
+                                date:
+                                    new Date(
+                                        body.date
+                                    )
+                            }
+                        },
+
+                        {
+                            new: true,
+                            upsert: true,
+                            setDefaultsOnInsert: true,
+                            runValidators: true
+                        }
+                    );
+
+
+            res.status(200).json({
+                success: true,
+                message:
+                    "Expense invoice saved successfully.",
+                expense:
+                    expense.toObject()
+            });
+
+        }
+        catch (error) {
+
+            console.error(
+                "POST /expenses error:",
+                error
             );
 
-        res.status(200).json({
-            success: true,
-            message: "Expense invoice saved successfully.",
-            expense: expense.toObject()
-        });
-    }
-    catch (error) {
-        console.error(
-            "POST /expenses error:",
-            error
-        );
+            res.status(500).json({
+                success: false,
+                message:
+                    "Failed to save expense invoice."
+            });
 
-        res.status(500).json({
-            success: false,
-            message: "Failed to save expense invoice."
-        });
+        }
+
     }
-});
+);
 
 
 // ============================================================
 // UPDATE EXPENSE
 // ============================================================
 
-app.put("/expenses/:id", authController.protect, async (req, res) => {
-    try {
-        const id =
-            String(req.params.id || "");
+app.put(
+    "/expenses/:id",
+    authController.protect,
+    async (req, res) => {
 
-        const body = req.body || {};
+        try {
 
-        if (!id) {
-            return res.status(400).json({
-                success: false,
-                message: "Expense ID is required."
-            });
-        }
+            const id =
+                String(
+                    req.params.id || ""
+                );
 
-        const amount =
-            Number(body.amount || 0);
 
-        if (!Number.isFinite(amount) || amount <= 0) {
-            return res.status(400).json({
-                success: false,
-                message: "Expense amount must be greater than zero."
-            });
-        }
+            const body =
+                req.body || {};
 
-        if (!body.date) {
-            return res.status(400).json({
-                success: false,
-                message: "Expense date is required."
-            });
-        }
 
-        // Remove MongoDB-managed fields before updating.
-        const {
-            _id,
-            __v,
-            createdAt,
-            updatedAt,
-            ...expenseData
-        } = body;
+            // ------------------------------------------------
+            // BASIC ID VALIDATION
+            // ------------------------------------------------
 
-        const expense =
-            await ExpenseInvoice.findOneAndUpdate(
-                {
+            if (!id) {
+
+                return res.status(400).json({
+                    success: false,
+                    message:
+                        "Expense ID is required."
+                });
+
+            }
+
+
+            // ------------------------------------------------
+            // FIND EXISTING EXPENSE
+            // ------------------------------------------------
+
+            const existingExpense =
+                await ExpenseInvoice.findOne({
                     id
-                },
-                {
-                    $set: {
-                        ...expenseData,
-                        id,
-                        type: "expense",
-                        amount,
-                        date: new Date(body.date)
-                    }
-                },
-                {
-                    new: true,
-                    runValidators: true
+                });
+
+
+            if (!existingExpense) {
+
+                return res.status(404).json({
+                    success: false,
+                    message:
+                        "Expense invoice not found."
+                });
+
+            }
+
+
+            // ------------------------------------------------
+            // PROFILE ID
+            //
+            // If profileId is supplied, validate and update it.
+            // If it is not supplied, preserve the existing one.
+            // ------------------------------------------------
+
+            let profileId =
+                existingExpense.profileId || null;
+
+
+            if (
+                body.profileId !== undefined
+            ) {
+
+                if (
+                    body.profileId === null ||
+                    String(
+                        body.profileId
+                    ).trim() === ""
+                ) {
+
+                    profileId = null;
+
                 }
+                else {
+
+                    profileId =
+                        String(
+                            body.profileId
+                        ).trim();
+
+
+                    let profile;
+
+                    try {
+
+                        profile =
+                            await ExpenseProfile.findById(
+                                profileId
+                            );
+
+                    }
+                    catch (error) {
+
+                        return res.status(400).json({
+                            success: false,
+                            message:
+                                "Invalid expense profile."
+                        });
+
+                    }
+
+
+                    if (!profile) {
+
+                        return res.status(404).json({
+                            success: false,
+                            message:
+                                "Expense profile not found."
+                        });
+
+                    }
+
+
+                    // Salary expense must belong to worker
+                    if (
+                        body.expenseType === "salary" &&
+                        profile.profileType !== "worker"
+                    ) {
+
+                        return res.status(400).json({
+                            success: false,
+                            message:
+                                "Salary expenses must use a worker profile."
+                        });
+
+                    }
+
+
+                    // General expense must belong to vendor
+                    if (
+                        body.expenseType === "general" &&
+                        profile.profileType !== "vendor"
+                    ) {
+
+                        return res.status(400).json({
+                            success: false,
+                            message:
+                                "General expenses must use a vendor profile."
+                        });
+
+                    }
+
+                }
+
+            }
+            else {
+
+                // --------------------------------------------
+                // PROFILE TYPE VALIDATION
+                //
+                // If the request does not send profileId,
+                // use the existing profile to validate any
+                // changed expense type.
+                // --------------------------------------------
+
+                if (
+                    existingExpense.profileId &&
+                    body.expenseType !== undefined
+                ) {
+
+                    const existingProfile =
+                        await ExpenseProfile.findById(
+                            existingExpense.profileId
+                        );
+
+                    if (
+                        existingProfile &&
+                        body.expenseType === "salary" &&
+                        existingProfile.profileType !== "worker"
+                    ) {
+
+                        return res.status(400).json({
+                            success: false,
+                            message:
+                                "Salary expenses must use a worker profile."
+                        });
+
+                    }
+
+
+                    if (
+                        existingProfile &&
+                        body.expenseType === "general" &&
+                        existingProfile.profileType !== "vendor"
+                    ) {
+
+                        return res.status(400).json({
+                            success: false,
+                            message:
+                                "General expenses must use a vendor profile."
+                        });
+
+                    }
+
+                }
+
+            }
+
+
+            // ------------------------------------------------
+            // AMOUNT VALIDATION
+            // ------------------------------------------------
+
+            const amount =
+                Number(
+                    body.amount || 0
+                );
+
+
+            if (
+                !Number.isFinite(amount) ||
+                amount <= 0
+            ) {
+
+                return res.status(400).json({
+                    success: false,
+                    message:
+                        "Expense amount must be greater than zero."
+                });
+
+            }
+
+
+            // ------------------------------------------------
+            // DATE VALIDATION
+            // ------------------------------------------------
+
+            if (!body.date) {
+
+                return res.status(400).json({
+                    success: false,
+                    message:
+                        "Expense date is required."
+                });
+
+            }
+
+
+            // ------------------------------------------------
+            // REMOVE MONGODB-MANAGED FIELDS
+            // ------------------------------------------------
+
+            const {
+                _id,
+                __v,
+                createdAt,
+                updatedAt,
+                ...expenseData
+            } = body;
+
+
+            // ------------------------------------------------
+            // UPDATE EXPENSE INVOICE
+            // ------------------------------------------------
+
+            const expense =
+                await ExpenseInvoice
+                    .findOneAndUpdate(
+                        {
+                            id
+                        },
+
+                        {
+                            $set: {
+                                ...expenseData,
+
+                                id,
+
+                                type:
+                                    "expense",
+
+                                profileId,
+
+                                amount,
+
+                                date:
+                                    new Date(
+                                        body.date
+                                    )
+                            }
+                        },
+
+                        {
+                            new: true,
+                            runValidators: true
+                        }
+                    );
+
+
+            if (!expense) {
+
+                return res.status(404).json({
+                    success: false,
+                    message:
+                        "Expense invoice not found."
+                });
+
+            }
+
+
+            res.status(200).json({
+                success: true,
+                message:
+                    "Expense invoice updated successfully.",
+                expense:
+                    expense.toObject()
+            });
+
+        }
+        catch (error) {
+
+            console.error(
+                "PUT /expenses/:id error:",
+                error
             );
 
-        if (!expense) {
-            return res.status(404).json({
+            res.status(500).json({
                 success: false,
-                message: "Expense invoice not found."
+                message:
+                    "Failed to update expense invoice."
             });
+
         }
 
-        res.status(200).json({
-            success: true,
-            message: "Expense invoice updated successfully.",
-            expense: expense.toObject()
-        });
     }
-    catch (error) {
-        console.error(
-            "PUT /expenses/:id error:",
-            error
-        );
-
-        res.status(500).json({
-            success: false,
-            message: "Failed to update expense invoice."
-        });
-    }
-});
+);
 
 
 // ============================================================
 // DELETE EXPENSE
 // ============================================================
 
-app.delete("/expenses/:id", authController.protect, async (req, res) => {
-    try {
-        const id =
-            String(req.params.id || "");
+app.delete(
+    "/expenses/:id",
+    authController.protect,
+    async (req, res) => {
 
-        if (!id) {
-            return res.status(400).json({
-                success: false,
-                message: "Expense ID is required."
+        try {
+
+            const id =
+                String(
+                    req.params.id || ""
+                );
+
+
+            if (!id) {
+
+                return res.status(400).json({
+                    success: false,
+                    message:
+                        "Expense ID is required."
+                });
+
+            }
+
+
+            const deleted =
+                await ExpenseInvoice.findOneAndDelete({
+                    id
+                });
+
+
+            if (!deleted) {
+
+                return res.status(404).json({
+                    success: false,
+                    message:
+                        "Expense invoice not found."
+                });
+
+            }
+
+
+            res.status(200).json({
+                success: true,
+                message:
+                    "Expense invoice deleted successfully."
             });
+
+        }
+        catch (error) {
+
+            console.error(
+                "DELETE /expenses/:id error:",
+                error
+            );
+
+            res.status(500).json({
+                success: false,
+                message:
+                    "Failed to delete expense invoice."
+            });
+
         }
 
-        const deleted =
-            await ExpenseInvoice.findOneAndDelete({
-                id
+    }
+);
+
+
+// ============================================================
+// EXPENSE PROFILES
+// Vendors / Payees / Workers
+// ============================================================
+
+
+// ============================================================
+// GET ALL EXPENSE PROFILES
+// ============================================================
+
+app.get(
+    "/expense-profiles",
+    authController.protect,
+    async (req, res) => {
+
+        try {
+
+            const profiles =
+                await ExpenseProfile
+                    .find()
+                    .sort({
+                        profileType: 1,
+                        name: 1
+                    })
+                    .lean();
+
+
+            res.status(200).json({
+
+                success: true,
+
+                profiles
+
             });
 
-        if (!deleted) {
-            return res.status(404).json({
+        }
+        catch (error) {
+
+            console.error(
+                "GET /expense-profiles error:",
+                error
+            );
+
+
+            res.status(500).json({
+
                 success: false,
-                message: "Expense invoice not found."
+
+                message:
+                    "Failed to fetch expense profiles."
+
             });
+
         }
 
-        res.status(200).json({
-            success: true,
-            message: "Expense invoice deleted successfully."
-        });
     }
-    catch (error) {
-        console.error(
-            "DELETE /expenses/:id error:",
-            error
-        );
+);
 
-        res.status(500).json({
-            success: false,
-            message: "Failed to delete expense invoice."
-        });
+
+// ============================================================
+// GET ONE EXPENSE PROFILE
+// ============================================================
+
+// ============================================================
+// GET ONE EXPENSE PROFILE
+// WITH LINKED EXPENSE HISTORY + CALCULATIONS
+// ============================================================
+
+app.get(
+    "/expense-profiles/:id",
+    authController.protect,
+    async (req, res) => {
+
+        try {
+
+            const profile =
+                await ExpenseProfile.findById(
+                    req.params.id
+                ).lean();
+
+
+            if (!profile) {
+
+                return res.status(404).json({
+
+                    success: false,
+
+                    message:
+                        "Expense profile not found."
+
+                });
+
+            }
+
+
+            // ------------------------------------------------
+            // GET ALL EXPENSE INVOICES LINKED TO THIS PROFILE
+            // ------------------------------------------------
+
+            const expenses =
+                await ExpenseInvoice
+                    .find({
+                        profileId: profile._id
+                    })
+                    .sort({
+                        date: -1,
+                        _id: -1
+                    })
+                    .lean();
+
+
+            // ------------------------------------------------
+            // CALCULATIONS
+            // ------------------------------------------------
+
+            const totalExpenses =
+                expenses.reduce(
+                    (total, expense) => {
+
+                        return total +
+                            (Number(
+                                expense.amount
+                            ) || 0);
+
+                    },
+                    0
+                );
+
+
+            const expenseCount =
+                expenses.length;
+
+
+            // ------------------------------------------------
+            // CURRENT TOTAL OWED
+            //
+            // Payments are NOT included yet.
+            // This is simply:
+            //
+            // Opening Balance + Expenses
+            // ------------------------------------------------
+
+            const totalOwed =
+                (
+                    Number(
+                        profile.openingBalance
+                    ) || 0
+                ) +
+                totalExpenses;
+
+
+            // ------------------------------------------------
+            // RESPONSE
+            // ------------------------------------------------
+
+            res.status(200).json({
+
+                success: true,
+
+                profile,
+
+                summary: {
+
+                    openingBalance:
+                        Number(
+                            profile.openingBalance
+                        ) || 0,
+
+                    totalExpenses,
+
+                    expenseCount,
+
+                    totalOwed
+
+                },
+
+                expenses
+
+            });
+
+        }
+        catch (error) {
+
+            console.error(
+                "GET /expense-profiles/:id error:",
+                error
+            );
+
+
+            res.status(500).json({
+
+                success: false,
+
+                message:
+                    "Failed to fetch expense profile."
+
+            });
+
+        }
+
     }
-});
+);
 
 
+// ============================================================
+// CREATE EXPENSE PROFILE
+// ============================================================
 
+app.post(
+    "/expense-profiles",
+    authController.protect,
+    async (req, res) => {
+
+        try {
+
+            const body =
+                req.body || {};
+
+
+            const profileType =
+                String(
+                    body.profileType || ""
+                ).trim();
+
+
+            const name =
+                String(
+                    body.name || ""
+                ).trim();
+
+
+            // ------------------------------------------------
+            // PROFILE TYPE
+            // ------------------------------------------------
+
+            if (
+                ![
+                    "vendor",
+                    "worker"
+                ].includes(profileType)
+            ) {
+
+                return res.status(400).json({
+
+                    success: false,
+
+                    message:
+                        "Profile type must be vendor or worker."
+
+                });
+
+            }
+
+
+            // ------------------------------------------------
+            // NAME
+            // ------------------------------------------------
+
+            if (!name) {
+
+                return res.status(400).json({
+
+                    success: false,
+
+                    message:
+                        "Profile name is required."
+
+                });
+
+            }
+
+
+            // ------------------------------------------------
+            // NUMBERS
+            // ------------------------------------------------
+
+            const salaryAmount =
+                Number(
+                    body.salaryAmount || 0
+                );
+
+
+            const openingBalance =
+                Number(
+                    body.openingBalance || 0
+                );
+
+
+            if (
+                !Number.isFinite(
+                    salaryAmount
+                ) ||
+                salaryAmount < 0
+            ) {
+
+                return res.status(400).json({
+
+                    success: false,
+
+                    message:
+                        "Invalid salary amount."
+
+                });
+
+            }
+
+
+            if (
+                !Number.isFinite(
+                    openingBalance
+                ) ||
+                openingBalance < 0
+            ) {
+
+                return res.status(400).json({
+
+                    success: false,
+
+                    message:
+                        "Invalid opening balance."
+
+                });
+
+            }
+
+
+            // ------------------------------------------------
+            // CREATE
+            // ------------------------------------------------
+
+            const profile =
+                await ExpenseProfile.create({
+
+                    profileType,
+
+                    name,
+
+                    phone:
+                        String(
+                            body.phone || ""
+                        ).trim(),
+
+                    email:
+                        String(
+                            body.email || ""
+                        )
+                            .trim()
+                            .toLowerCase(),
+
+                    address:
+                        String(
+                            body.address || ""
+                        ).trim(),
+
+                    role:
+                        profileType === "worker"
+                            ? String(
+                                body.role || ""
+                            ).trim()
+                            : "",
+
+                    salaryType:
+                        profileType === "worker"
+                            ? (
+                                body.salaryType ===
+                                "Daily"
+                                    ? "Daily"
+                                    : (
+                                        body.salaryType ===
+                                        "Monthly"
+                                            ? "Monthly"
+                                            : ""
+                                    )
+                            )
+                            : "",
+
+                    salaryAmount:
+                        profileType === "worker"
+                            ? salaryAmount
+                            : 0,
+
+                    openingBalance,
+
+                    status:
+                        body.status ===
+                        "inactive"
+                            ? "inactive"
+                            : "active",
+
+                    notes:
+                        String(
+                            body.notes || ""
+                        ).trim()
+
+                });
+
+
+            res.status(201).json({
+
+                success: true,
+
+                message:
+                    "Expense profile created successfully.",
+
+                profile:
+                    profile.toObject()
+
+            });
+
+        }
+        catch (error) {
+
+            console.error(
+                "POST /expense-profiles error:",
+                error
+            );
+
+
+            res.status(500).json({
+
+                success: false,
+
+                message:
+                    "Failed to create expense profile."
+
+            });
+
+        }
+
+    }
+);
+
+
+// ============================================================
+// UPDATE EXPENSE PROFILE
+// ============================================================
+
+app.put(
+    "/expense-profiles/:id",
+    authController.protect,
+    async (req, res) => {
+
+        try {
+
+            const profile =
+                await ExpenseProfile.findById(
+                    req.params.id
+                );
+
+
+            if (!profile) {
+
+                return res.status(404).json({
+
+                    success: false,
+
+                    message:
+                        "Expense profile not found."
+
+                });
+
+            }
+
+
+            const body =
+                req.body || {};
+
+
+            // ------------------------------------------------
+            // PROFILE TYPE
+            // ------------------------------------------------
+
+            if (
+                body.profileType !== undefined
+            ) {
+
+                if (
+                    ![
+                        "vendor",
+                        "worker"
+                    ].includes(
+                        body.profileType
+                    )
+                ) {
+
+                    return res.status(400).json({
+
+                        success: false,
+
+                        message:
+                            "Invalid profile type."
+
+                    });
+
+                }
+
+
+                profile.profileType =
+                    body.profileType;
+
+            }
+
+
+            // ------------------------------------------------
+            // NAME
+            // ------------------------------------------------
+
+            if (
+                body.name !== undefined
+            ) {
+
+                const name =
+                    String(
+                        body.name || ""
+                    ).trim();
+
+
+                if (!name) {
+
+                    return res.status(400).json({
+
+                        success: false,
+
+                        message:
+                            "Profile name is required."
+
+                    });
+
+                }
+
+
+                profile.name =
+                    name;
+
+            }
+
+
+            // ------------------------------------------------
+            // BASIC INFORMATION
+            // ------------------------------------------------
+
+            if (
+                body.phone !== undefined
+            ) {
+
+                profile.phone =
+                    String(
+                        body.phone || ""
+                    ).trim();
+
+            }
+
+
+            if (
+                body.email !== undefined
+            ) {
+
+                profile.email =
+                    String(
+                        body.email || ""
+                    )
+                        .trim()
+                        .toLowerCase();
+
+            }
+
+
+            if (
+                body.address !== undefined
+            ) {
+
+                profile.address =
+                    String(
+                        body.address || ""
+                    ).trim();
+
+            }
+
+
+            if (
+                body.role !== undefined
+            ) {
+
+                profile.role =
+                    String(
+                        body.role || ""
+                    ).trim();
+
+            }
+
+
+            // ------------------------------------------------
+            // SALARY
+            // ------------------------------------------------
+
+            if (
+                body.salaryType !== undefined
+            ) {
+
+                if (
+                    ![
+                        "",
+                        "Monthly",
+                        "Daily"
+                    ].includes(
+                        body.salaryType
+                    )
+                ) {
+
+                    return res.status(400).json({
+
+                        success: false,
+
+                        message:
+                            "Invalid salary type."
+
+                    });
+
+                }
+
+
+                profile.salaryType =
+                    body.salaryType;
+
+            }
+
+
+            if (
+                body.salaryAmount !== undefined
+            ) {
+
+                const salaryAmount =
+                    Number(
+                        body.salaryAmount || 0
+                    );
+
+
+                if (
+                    !Number.isFinite(
+                        salaryAmount
+                    ) ||
+                    salaryAmount < 0
+                ) {
+
+                    return res.status(400).json({
+
+                        success: false,
+
+                        message:
+                            "Invalid salary amount."
+
+                    });
+
+                }
+
+
+                profile.salaryAmount =
+                    salaryAmount;
+
+            }
+
+
+            // ------------------------------------------------
+            // OPENING BALANCE
+            // ------------------------------------------------
+
+            if (
+                body.openingBalance !== undefined
+            ) {
+
+                const openingBalance =
+                    Number(
+                        body.openingBalance || 0
+                    );
+
+
+                if (
+                    !Number.isFinite(
+                        openingBalance
+                    ) ||
+                    openingBalance < 0
+                ) {
+
+                    return res.status(400).json({
+
+                        success: false,
+
+                        message:
+                            "Invalid opening balance."
+
+                    });
+
+                }
+
+
+                profile.openingBalance =
+                    openingBalance;
+
+            }
+
+
+            // ------------------------------------------------
+            // STATUS
+            // ------------------------------------------------
+
+            if (
+                body.status !== undefined
+            ) {
+
+                profile.status =
+                    body.status ===
+                    "inactive"
+                        ? "inactive"
+                        : "active";
+
+            }
+
+
+            // ------------------------------------------------
+            // NOTES
+            // ------------------------------------------------
+
+            if (
+                body.notes !== undefined
+            ) {
+
+                profile.notes =
+                    String(
+                        body.notes || ""
+                    ).trim();
+
+            }
+
+
+            // ------------------------------------------------
+            // VENDOR NORMALIZATION
+            // ------------------------------------------------
+
+            if (
+                profile.profileType ===
+                "vendor"
+            ) {
+
+                profile.role = "";
+                profile.salaryType = "";
+                profile.salaryAmount = 0;
+
+            }
+
+
+            await profile.save();
+
+
+            res.status(200).json({
+
+                success: true,
+
+                message:
+                    "Expense profile updated successfully.",
+
+                profile:
+                    profile.toObject()
+
+            });
+
+        }
+        catch (error) {
+
+            console.error(
+                "PUT /expense-profiles/:id error:",
+                error
+            );
+
+
+            res.status(500).json({
+
+                success: false,
+
+                message:
+                    "Failed to update expense profile."
+
+            });
+
+        }
+
+    }
+);
+
+
+// ============================================================
+// DELETE EXPENSE PROFILE
+// ============================================================
+
+app.delete(
+    "/expense-profiles/:id",
+    authController.protect,
+    async (req, res) => {
+
+        try {
+
+            const profile =
+                await ExpenseProfile.findById(
+                    req.params.id
+                );
+
+
+            if (!profile) {
+
+                return res.status(404).json({
+
+                    success: false,
+
+                    message:
+                        "Expense profile not found."
+
+                });
+
+            }
+
+
+            // ------------------------------------------------
+            // DO NOT DELETE A PROFILE THAT HAS EXPENSES
+            // ------------------------------------------------
+
+            const linkedExpense =
+                await ExpenseInvoice.findOne({
+                    profileId:
+                        profile._id
+                });
+
+
+            if (linkedExpense) {
+
+                return res.status(400).json({
+
+                    success: false,
+
+                    message:
+                        "This expense profile cannot be deleted because it has linked expense invoices."
+
+                });
+
+            }
+
+
+            await ExpenseProfile.findByIdAndDelete(
+                req.params.id
+            );
+
+
+            res.status(200).json({
+
+                success: true,
+
+                message:
+                    "Expense profile deleted successfully."
+
+            });
+
+        }
+        catch (error) {
+
+            console.error(
+                "DELETE /expense-profiles/:id error:",
+                error
+            );
+
+
+            res.status(500).json({
+
+                success: false,
+
+                message:
+                    "Failed to delete expense profile."
+
+            });
+
+        }
+
+    }
+);
 
 
 // app.get('*',(req,res)=>{

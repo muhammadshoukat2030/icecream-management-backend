@@ -15,6 +15,12 @@ const expenseInvoiceSchema = new mongoose.Schema(
             unique: true,
             index: true
         },
+        profileId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: "ExpenseProfile",
+    default: null,
+    index: true
+},
 
         type: {
             type: String,
