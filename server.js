@@ -32,6 +32,8 @@ app.use(cors({
     },
     credentials: true
 }));
+
+
 // ==============================
 // BODY PARSING
 // ==============================
@@ -73,6 +75,7 @@ app.use(async (req, res, next) => {
 
 });
 
+
 // ==============================
 // PORT
 // ==============================
@@ -113,486 +116,1189 @@ const ExpenseProfile = require("./ExpenseProfile");
 //     });
 
 
+// ============================================================
+// EXPENSE PAYMENT HELPERS
+//
+// Payments belong directly to ExpenseInvoice.paymentHistory.
+// There is NO separate payment collection here.
+// ============================================================
+
+
+function normalizePaymentHistory(
+    paymentHistory,
+    expenseAmount
+) {
+
+    if (paymentHistory === undefined) {
+        return null;
+    }
+
+
+    if (!Array.isArray(paymentHistory)) {
+
+        throw new Error(
+            "Payment history must be an array."
+        );
+
+    }
+
+
+    const normalizedPayments = [];
+
+    const usedIds = new Set();
+
+    let totalPaid = 0;
+
+
+    for (
+        const payment
+        of paymentHistory
+    ) {
+
+        if (
+            !payment ||
+            typeof payment !== "object"
+        ) {
+
+            throw new Error(
+                "Invalid payment history entry."
+            );
+
+        }
+
+
+        const paymentId =
+            String(
+                payment.id || ""
+            ).trim();
+
+
+        if (!paymentId) {
+
+            throw new Error(
+                "Every payment must have an ID."
+            );
+
+        }
+
+
+        if (
+            usedIds.has(paymentId)
+        ) {
+
+            throw new Error(
+                `Duplicate payment ID "${paymentId}" found in payment history.`
+            );
+
+        }
+
+
+        usedIds.add(paymentId);
+
+
+        const amount =
+            Number(
+                payment.amount
+            );
+
+
+        if (
+            !Number.isFinite(amount) ||
+            amount <= 0
+        ) {
+
+            throw new Error(
+                "Payment amount must be greater than zero."
+            );
+
+        }
+
+
+        const paymentDate =
+            new Date(
+                payment.date
+            );
+
+
+        if (
+            Number.isNaN(
+                paymentDate.getTime()
+            )
+        ) {
+
+            throw new Error(
+                "Invalid payment date."
+            );
+
+        }
+
+
+        totalPaid += amount;
+
+
+        normalizedPayments.push({
+
+            id:
+                paymentId,
+
+            amount,
+
+            date:
+                paymentDate,
+
+            notes:
+                String(
+                    payment.notes || ""
+                ).trim()
+
+        });
+
+    }
+
+
+    if (
+        totalPaid >
+        Number(expenseAmount) + 0.000001
+    ) {
+
+        throw new Error(
+            `Total payments cannot exceed the expense invoice amount of PKR ${Number(expenseAmount).toLocaleString("en-PK")}.`
+        );
+
+    }
+
+
+    return normalizedPayments;
+
+}
+
+
+function getExpensePaymentTotal(
+    expense
+) {
+
+    const paymentHistory =
+        Array.isArray(
+            expense?.paymentHistory
+        )
+            ? expense.paymentHistory
+            : [];
+
+
+    return paymentHistory.reduce(
+        (
+            total,
+            payment
+        ) => {
+
+            return total +
+                (
+                    Number(
+                        payment.amount
+                    ) || 0
+                );
+
+        },
+        0
+    );
+
+}
+
+
+function formatExpenseWithBalance(
+    expense
+) {
+
+    const plainExpense =
+        typeof expense?.toObject === "function"
+            ? expense.toObject()
+            : {
+                ...expense
+            };
+
+
+    const paidAmount =
+        getExpensePaymentTotal(
+            plainExpense
+        );
+
+
+    const amount =
+        Number(
+            plainExpense.amount
+        ) || 0;
+
+
+    const outstanding =
+        Math.max(
+            amount -
+            paidAmount,
+            0
+        );
+
+
+    return {
+
+        ...plainExpense,
+
+        paidAmount,
+
+        outstanding
+
+    };
+
+}
+
+
+// ============================================================
+// CALCULATE PROFILE SUMMARY
+// ============================================================
+
+async function calculateExpenseProfileSummary(
+    profileId
+) {
+
+    const profile =
+        await ExpenseProfile.findById(
+            profileId
+        ).lean();
+
+
+    if (!profile) {
+
+        return null;
+
+    }
+
+
+    const expenseDocs =
+        await ExpenseInvoice
+            .find({
+                profileId:
+                    profile._id
+            })
+            .sort({
+                date: -1,
+                _id: -1
+            })
+            .lean();
+
+
+    const expenses =
+        expenseDocs.map(
+            formatExpenseWithBalance
+        );
+
+
+    let totalExpenses = 0;
+
+    let totalPaid = 0;
+
+    let paymentCount = 0;
+
+
+    const payments = [];
+
+
+    for (
+        const expense
+        of expenses
+    ) {
+
+        totalExpenses +=
+            Number(
+                expense.amount
+            ) || 0;
+
+
+        totalPaid +=
+            Number(
+                expense.paidAmount
+            ) || 0;
+
+
+        const history =
+            Array.isArray(
+                expense.paymentHistory
+            )
+                ? expense.paymentHistory
+                : [];
+
+
+        paymentCount +=
+            history.length;
+
+
+        for (
+            const payment
+            of history
+        ) {
+
+            payments.push({
+
+                id:
+                    payment.id,
+
+                profileId:
+                    profile._id,
+
+                expenseId:
+                    expense.id,
+
+                invoiceNo:
+                    expense.invoiceNo,
+
+                amount:
+                    Number(
+                        payment.amount
+                    ) || 0,
+
+                date:
+                    payment.date,
+
+                notes:
+                    payment.notes || ""
+
+            });
+
+        }
+
+    }
+
+
+    payments.sort(
+        (
+            a,
+            b
+        ) => {
+
+            return (
+                new Date(b.date).getTime()
+            ) -
+            (
+                new Date(a.date).getTime()
+            );
+
+        }
+    );
+
+
+    const openingBalance =
+        Number(
+            profile.openingBalance
+        ) || 0;
+
+
+    const totalOwed =
+        openingBalance +
+        totalExpenses;
+
+
+    const outstanding =
+        Math.max(
+            totalOwed -
+            totalPaid,
+            0
+        );
+
+
+    return {
+
+        profile,
+
+        expenses,
+
+        payments,
+
+        summary: {
+
+            openingBalance,
+
+            totalExpenses,
+
+            totalPaid,
+
+            totalOwed,
+
+            outstanding,
+
+            expenseCount:
+                expenses.length,
+
+            paymentCount
+
+        }
+
+    };
+
+}
+
+
 // ==============================
 // LOGIN
 // ==============================
+
 app.get("/", (req, res) => {
+
     res.json({
-        message: "Ice Cream Management API is running"
+        message:
+            "Ice Cream Management API is running"
     });
+
 });
+
+
 app.post(
     '/login',
     authController.login
 );
-// DONE
-app.post('/categories',authController.protect,async(req,res)=>{
-const categories=req.body;
-console.log(req.body)
-await dbCategories.insertMany(categories);
-res.status(200).json({
-    status:'success',
-    message:'categories updated successfully'
-})
-})
+
 
 // DONE
-app.get('/categories',authController.protect, async(req,res)=>{
-    console.log(req);
-   const allCategories= await dbCategories.find();
-   console.log(allCategories);
-   res.status(200).json({
-    status:'success',
-    data:allCategories
-   })
-   
-})
+app.post(
+    '/categories',
+    authController.protect,
+    async (req, res) => {
+
+        const categories = req.body;
+
+        console.log(req.body);
+
+        await dbCategories.insertMany(
+            categories
+        );
+
+        res.status(200).json({
+
+            status: 'success',
+
+            message:
+                'categories updated successfully'
+
+        });
+
+    }
+);
+
 
 // DONE
+app.get(
+    '/categories',
+    authController.protect,
+    async (req, res) => {
 
-app.post("/products",authController.protect, async (req, res) => {
+        console.log(req);
 
-    try {
+        const allCategories =
+            await dbCategories.find();
 
-        const products = req.body;
-        console.log(req.body)
-        // ==============================
-        // VALIDATE
-        // ==============================
+        console.log(allCategories);
 
-        if (!Array.isArray(products) || products.length === 0) {
+        res.status(200).json({
 
-            return res.status(400).json({
-                status: "error",
-                message: "Products array is required"
+            status: 'success',
+
+            data: allCategories
+
+        });
+
+    }
+);
+
+
+// DONE
+app.post(
+    "/products",
+    authController.protect,
+    async (req, res) => {
+
+        try {
+
+            const products = req.body;
+
+            console.log(req.body);
+
+
+            // ==============================
+            // VALIDATE
+            // ==============================
+
+            if (
+                !Array.isArray(products) ||
+                products.length === 0
+            ) {
+
+                return res.status(400).json({
+
+                    status: "error",
+
+                    message:
+                        "Products array is required"
+
+                });
+
+            }
+
+
+            // ==============================
+            // INSERT PRODUCTS FIRST
+            // ==============================
+
+            const insertedProducts =
+                await dbProduct.insertMany(
+                    products
+                );
+
+
+            // ==============================
+            // UPDATE CATEGORY COUNTS
+            // ==============================
+
+            for (
+                const product
+                of products
+            ) {
+
+                const category =
+                    product.category;
+
+                const company =
+                    product.company;
+
+
+                console.log(
+                    "Category:",
+                    category,
+                    "Company:",
+                    company
+                );
+
+
+                // --------------------------
+                // CATEGORY
+                // --------------------------
+
+                if (category) {
+
+                    const categoryResult =
+                        await dbCategories.findOneAndUpdate(
+
+                            {
+                                name:
+                                    category
+                            },
+
+                            {
+                                $inc: {
+                                    totalProducts: 1
+                                }
+                            },
+
+                            {
+                                new: true
+                            }
+
+                        );
+
+
+                    if (!categoryResult) {
+
+                        console.log(
+                            "Category not found:",
+                            category
+                        );
+
+                    }
+
+                }
+
+
+                // --------------------------
+                // SUPPLIER
+                // --------------------------
+
+                if (company) {
+
+                    const supplierResult =
+                        await dbSuppliers.findOneAndUpdate(
+
+                            {
+                                companyName:
+                                    company
+                            },
+
+                            {
+                                $inc: {
+                                    totalProducts: 1
+                                }
+                            },
+
+                            {
+                                new: true
+                            }
+
+                        );
+
+
+                    if (!supplierResult) {
+
+                        console.log(
+                            "Supplier not found:",
+                            company
+                        );
+
+                    }
+
+                }
+
+            }
+
+
+            // ==============================
+            // RESPONSE
+            // ==============================
+
+            return res.status(201).json({
+
+                status:
+                    "success",
+
+                message:
+                    "Products added successfully",
+
+                data:
+                    insertedProducts
+
+            });
+
+        }
+        catch (error) {
+
+            console.error(
+                "Error adding products:",
+                error
+            );
+
+            return res.status(500).json({
+
+                status:
+                    "error",
+
+                message:
+                    "Failed to add products",
+
+                error:
+                    error.message
+
             });
 
         }
 
-
-        // ==============================
-        // INSERT PRODUCTS FIRST
-        // ==============================
-
-        const insertedProducts =
-            await dbProduct.insertMany(products);
+    }
+);
 
 
-        // ==============================
-        // UPDATE CATEGORY COUNTS
-        // ==============================
+// DONE
+app.get(
+    '/products',
+    authController.protect,
+    async (req, res) => {
 
-        for (const product of products) {
+        const products =
+            await dbProduct
+                .find()
+                .sort({
+                    id: 1
+                });
 
-            const category = product.category;
+        res.status(200).json({
 
-            const company = product.company;
+            status: 'success',
 
+            products
+
+        });
+
+    }
+);
+
+
+// Add salesman
+app.post(
+    '/salesmen',
+    authController.protect,
+    async (req, res) => {
+
+        console.log(req.body);
+
+        const newSaleman =
+            await dbSalesman.insertOne(
+                req.body
+            );
+
+        res.send(
+            newSaleman
+        );
+
+    }
+);
+
+
+// salesman delete
+app.delete(
+    "/salesmen/:id",
+    authController.protect,
+    async (req, res) => {
+
+        try {
+
+            const id =
+                Number(
+                    req.params.id
+                );
+
+
+            const salesman =
+                await dbSalesman.findOneAndDelete({
+                    id
+                });
+
+
+            if (!salesman) {
+
+                return res.status(404).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Salesman not found"
+
+                });
+
+            }
+
+
+            res.json({
+
+                success:
+                    true,
+
+                message:
+                    "Salesman deleted successfully"
+
+            });
+
+        }
+        catch (error) {
+
+            console.error(error);
+
+            res.status(500).json({
+
+                success:
+                    false,
+
+                message:
+                    "Server error"
+
+            });
+
+        }
+
+    }
+);
+
+
+// salesman update
+app.put(
+    "/salesmen/:id",
+    authController.protect,
+    async (req, res) => {
+
+        try {
+
+            const id =
+                req.params.id;
 
             console.log(
-                "Category:",
-                category,
-                "Company:",
-                company
+                "id:" +
+                id,
+                typeof(
+                    req.body.Adress
+                )
+            );
+
+            console.log(id);
+
+
+            const salesman =
+                await dbSalesman.findOneAndUpdate(
+
+                    {
+                        id:
+                            id
+                    },
+
+                    {
+
+                        name:
+                            req.body.name,
+
+                        phone:
+                            req.body.phone,
+
+                        address:
+                            req.body.Adress,
+
+                        status:
+                            req.body.status,
+
+                        route:
+                            req.body.route,
+
+                        outstandingBalance:
+                            req.body.outstandingBalance,
+
+                        cnic:
+                            req.body.cnic,
+
+                        email:
+                            req.body.email,
+
+                        dateOfBirth:
+                            req.body.dateOfBirth,
+
+                        photo:
+                            req.body.photo
+
+                    },
+
+                    {
+                        new: true,
+                        runValidators: true
+                    }
+
+                );
+
+
+            if (!salesman) {
+
+                return res.status(404).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Salesman not found"
+
+                });
+
+            }
+
+
+            res.json({
+
+                success:
+                    true,
+
+                message:
+                    "Salesman updated successfully",
+
+                salesman:
+                    salesman
+
+            });
+
+        }
+        catch (error) {
+
+            console.error(error);
+
+            res.status(500).json({
+
+                success:
+                    false,
+
+                message:
+                    error.message
+
+            });
+
+        }
+
+    }
+);
+
+
+// All Salesmen
+app.get(
+    '/Allsalesmen',
+    authController.protect,
+    async (req, res) => {
+
+        const allSalesMen =
+            await dbSalesman.find();
+
+
+        const now =
+            new Date();
+
+
+        const pakistanDate =
+            new Intl.DateTimeFormat(
+                "en-CA",
+                {
+                    timeZone:
+                        "Asia/Karachi"
+                }
+            ).format(now);
+
+
+        const startOfToday =
+            new Date(
+                `${pakistanDate}T00:00:00+05:00`
             );
 
 
-            // --------------------------
-            // CATEGORY
-            // --------------------------
-
-            if (category) {
-
-                const categoryResult =
-                    await dbCategories.findOneAndUpdate(
-
-                        {
-                          name: category    
-                        },
-
-                        {
-                            $inc: {
-                                totalProducts: 1
-                            }
-                        },
-
-                        {
-                            new: true
-                        }
-
-                    );
+        const startOfTomorrow =
+            new Date(
+                `${pakistanDate}T00:00:00+05:00`
+            );
 
 
-                if (!categoryResult) {
+        startOfTomorrow.setDate(
+            startOfTomorrow.getDate() + 1
+        );
 
-                    console.log(
-                        "Category not found:",
-                        category
-                    );
+
+        const todayInvoicesCount =
+            await dbInvoice.countDocuments({
+
+                type:
+                    "salesman",
+
+                date: {
+
+                    $gte:
+                        startOfToday,
+
+                    $lt:
+                        startOfTomorrow
 
                 }
 
-            }
-
-
-            // --------------------------
-            // SUPPLIER
-            // --------------------------
-
-            if (company) {
-
-                const supplierResult =
-                    await dbSuppliers.findOneAndUpdate(
-
-                        {
-                            companyName: company
-                        },
-
-                        {
-                            $inc: {
-                                totalProducts: 1
-                            }
-                        },
-
-                        {
-                            new: true
-                        }
-
-                    );
-
-
-                if (!supplierResult) {
-
-                    console.log(
-                        "Supplier not found:",
-                        company
-                    );
-
-                }
-
-            }
-
-        }
-
-
-        // ==============================
-        // RESPONSE
-        // ==============================
-
-        return res.status(201).json({
-
-            status: "success",
-
-            message: "Products added successfully",
-
-            data: insertedProducts
-
-        });
-
-    }
-    catch (error) {
-
-        console.error(
-            "Error adding products:",
-            error
-        );
-
-        return res.status(500).json({
-
-            status: "error",
-
-            message: "Failed to add products",
-
-            error: error.message
-
-        });
-
-    }
-
-});
-
-// DONE
-app.get('/products',authController.protect,async(req,res)=>{
- const products= await dbProduct.find().sort({id:1});
-  res.status(200).json({
-    status:'success',
-    products
-  }
-  );
-});
-
-// Add salesman
-app.post('/salesmen',authController.protect,async(req,res)=>{
-  console.log(req.body);
-
-  const newSaleman=await dbSalesman.insertOne(req.body);
-  // const salesman=req.body
-    res.send(newSaleman);
-})      
-// salesman delete
-app.delete("/salesmen/:id",authController.protect,async (req, res) => {
-    try {
-        const id = Number(req.params.id);
-
-        const salesman = await dbSalesman.findOneAndDelete({ id });
-
-        if (!salesman) {
-            return res.status(404).json({
-                success: false,
-                message: "Salesman not found"
             });
-        }
 
-        res.json({
-            success: true,
-            message: "Salesman deleted successfully"
+
+        res.status(200).json({
+
+            status:
+                'Success',
+
+            data:
+                allSalesMen,
+
+            todayDeliveries:
+                todayInvoicesCount
+
         });
 
-    } catch (error) {
-        console.error(error);
-
-        res.status(500).json({
-            success: false,
-            message: "Server error"
-        });
     }
-});
-
-// salesman update
-app.put("/salesmen/:id",authController.protect, async (req, res) => {
-    try {
-        const id = req.params.id;
-        console.log("id:"+id,typeof(req.body.Adress))
-        console.log(id)
-        const salesman = await dbSalesman.findOneAndUpdate(
-            { id: id },
-
-            {
-                name: req.body.name,
-                phone: req.body.phone,
-                address: req.body.Adress,
-                status: req.body.status,
-                route: req.body.route,
-                outstandingBalance: req.body.outstandingBalance,
-                cnic: req.body.cnic,
-                email: req.body.email,
-                dateOfBirth: req.body.dateOfBirth,
-                photo: req.body.photo
-            },
-
-            {
-                new: true,
-                runValidators: true
-            }
-        );
-
-        if (!salesman) {
-            return res.status(404).json({
-                success: false,
-                message: "Salesman not found"
-            });
-        }
-
-        res.json({
-            success: true,
-            message: "Salesman updated successfully",
-            salesman: salesman
-        });
-
-    } catch (error) {
-
-        console.error(error);
-
-        res.status(500).json({
-            success: false,
-            message: error.message
-        });
-    }
-});
-
-// All Salesmen
-app.get('/Allsalesmen',authController.protect,async(req,res)=>{
-  const allSalesMen=await dbSalesman.find();
-//   const todayDeliveries=dbInvoice.find()
-
-
-const now = new Date();
-
-const pakistanDate =
-    new Intl.DateTimeFormat("en-CA", {
-        timeZone: "Asia/Karachi"
-    }).format(now);
-
-const startOfToday =
-    new Date(`${pakistanDate}T00:00:00+05:00`);
-
-const startOfTomorrow =
-    new Date(`${pakistanDate}T00:00:00+05:00`);
-
-startOfTomorrow.setDate(
-    startOfTomorrow.getDate() + 1
 );
 
-const todayInvoicesCount = await dbInvoice.countDocuments({
-    type: "salesman",
-    date: {
-        $gte: startOfToday,
-        $lt: startOfTomorrow
+
+app.get(
+    "/oneSalesman",
+    authController.protect,
+    async (req, res) => {
+
+
+        const id =
+            Number(
+                req.query.id
+            );
+
+
+        const salesman =
+            await dbSalesman.findOne({
+
+                id:
+                    id
+
+            });
+
+
+        const invoices =
+            await dbInvoice.find({
+
+                type:
+                    "salesman",
+
+                partyId:
+                    id
+
+            })
+            .sort({
+                date:
+                    -1
+            });
+
+
+        const summary =
+            invoices.map(
+                inv => ({
+
+                    invoiceId:
+                        inv.id,
+
+                    invoiceNo:
+                        "INV-" +
+                        inv.id,
+
+                    date:
+                        inv.date,
+
+                    totalItems:
+                        inv.items.length,
+
+                    amount:
+                        inv.subtotal,
+
+                    commission:
+                        inv.commission,
+
+                    cash:
+                        inv.cash,
+
+                    balance:
+                        inv.balance,
+
+                    totalQuantity:
+                        inv.items.reduce(
+                            (
+                                sum,
+                                item
+                            ) =>
+                                sum +
+                                item.quantity,
+                            0
+                        )
+
+                })
+            );
+
+
+        const stats = {
+
+            outstandingBalance:
+                salesman.outStandingBalance ||
+                0,
+
+            todayIssued:
+                invoices.reduce(
+                    (
+                        sum,
+                        i
+                    ) =>
+                        sum +
+                        i.subtotal,
+                    0
+                ),
+
+            totalInvoices:
+                invoices.length,
+
+            totalPayments:
+                invoices.reduce(
+                    (
+                        sum,
+                        i
+                    ) =>
+                        sum +
+                        i.cash,
+                    0
+                )
+
+        };
+
+
+        res.json({
+
+            salesman,
+
+            stats,
+
+            summary
+
+        });
+
     }
-});
+);
 
-
-
-  
-res.status(200).json({
-  status:'Success',
-  data:allSalesMen,
-  todayDeliveries:todayInvoicesCount
-})
-})
-
-app.get("/oneSalesman",authController.protect,async(req,res)=>{
-
-
-const id =
-Number(req.query.id);
-
-
-
-const salesman =
-await dbSalesman.findOne({
-    id:id
-});
-
-
-
-const invoices =
-await dbInvoice.find({
-    type:"salesman",
-    partyId:id
-}).sort({date:-1});
-
-
-
-const summary =
-invoices.map(inv=>({
-
-invoiceId:inv.id,
-
-invoiceNo:
-"INV-"+inv.id,
-
-date:inv.date,
-
-totalItems:
-inv.items.length,
-
-amount:
-inv.subtotal,
-
-commission:
-inv.commission,
-
-cash:
-inv.cash,
-
-balance:
-inv.balance,
-
-   totalQuantity: inv.items.reduce(
-        (sum, item) => sum + item.quantity,
-        0
-    ),
-}));
-
-
-
-const stats={
-
-
-outstandingBalance:
-salesman.outStandingBalance || 0,
-
-
-todayIssued:
-invoices.reduce(
-(sum,i)=>sum+i.subtotal,
-0
-),
-
-
-totalInvoices:
-invoices.length,
-
-
-totalPayments:
-invoices.reduce(
-(sum,i)=>sum+i.cash,
-0
-)
-
-
-};
-
-
-
-res.json({
-
-salesman,
-
-stats,
-
-summary
-
-});
-
-
-});
 
 // add supplier
-app.post("/suppliers",authController.protect, async(req,res)=>{
+app.post(
+    "/suppliers",
+    authController.protect,
+    async (req, res) => {
 
-    try{
+        try {
 
+            const supplier =
+                await dbSuppliers.insertOne(
+                    req.body
+                );
 
-        const supplier = await dbSuppliers.insertOne(req.body);
+            res.json(
+                supplier
+            );
 
+        }
+        catch (err) {
 
-        res.json(supplier);
+            res.status(500).json({
+
+                error:
+                    err.message
+
+            });
+
+        }
 
     }
-    catch(err){
+);
 
-        res.status(500).json({
-            error:err.message
-        });
-
-    }
-
-});
 
 // suppliers list
+app.get(
+    "/suppliers",
+    authController.protect,
+    async (req, res) => {
 
-app.get("/suppliers",authController.protect, async(req,res)=>{
+        try {
 
-    try{
+            const suppliers =
+                await dbSuppliers.find();
 
-        const suppliers = await dbSuppliers.find();
+            res.json(
+                suppliers
+            );
 
-        // First day of next month
-        
-        res.json(suppliers);
+        }
+        catch (err) {
+
+            res.status(500).json({
+
+                error:
+                    err.message
+
+            });
+
+        }
 
     }
-    catch(err){
-
-        res.status(500).json({
-            error:err.message
-        });
-
-    }
-
-});
+);
 
 
 // =========================================================
@@ -607,26 +1313,22 @@ app.get(
 
         try {
 
-            const { limit, since } = req.query;
+            const {
+                limit,
+                since
+            } =
+                req.query;
 
-            // =================================================
-            // BASE QUERY
-            // =================================================
- 
+
             const query = {};
 
-
-            // =================================================
-            // INCREMENTAL SYNC
-            //
-            // Example:
-            // /invoices?since=2026-09-13T10:30:00.000Z
-            // =================================================
 
             if (since) {
 
                 const sinceDate =
-                    new Date(since);
+                    new Date(
+                        since
+                    );
 
 
                 if (
@@ -636,45 +1338,48 @@ app.get(
                 ) {
 
                     return res.status(400).json({
-                        success: false,
+
+                        success:
+                            false,
+
                         message:
                             "Invalid since date."
+
                     });
 
                 }
 
 
                 query.date = {
-                    $gt: sinceDate
+
+                    $gt:
+                        sinceDate
+
                 };
 
             }
 
 
-            // =================================================
-            // QUERY DATABASE
-            // =================================================
-
             let invoiceQuery =
                 dbInvoice
                     .find(query)
                     .sort({
-                        date: -1,
-                        id: -1
+
+                        date:
+                            -1,
+
+                        id:
+                            -1
+
                     });
 
-
-            // =================================================
-            // LIMIT
-            //
-            // No limit = all invoices
-            // limit=10 = latest 10
-            // =================================================
 
             if (limit) {
 
                 const parsedLimit =
-                    Number(limit);
+                    Number(
+                        limit
+                    );
 
 
                 if (
@@ -685,9 +1390,13 @@ app.get(
                 ) {
 
                     return res.status(400).json({
-                        success: false,
+
+                        success:
+                            false,
+
                         message:
                             "limit must be a positive integer."
+
                     });
 
                 }
@@ -705,13 +1414,10 @@ app.get(
                 await invoiceQuery;
 
 
-            // =================================================
-            // RESPONSE
-            // =================================================
-
             return res.status(200).json({
 
-                success: true,
+                success:
+                    true,
 
                 count:
                     invoices.length,
@@ -720,8 +1426,8 @@ app.get(
 
             });
 
-
-        } catch (error) {
+        }
+        catch (error) {
 
             console.error(
                 "Get invoices error:",
@@ -731,7 +1437,8 @@ app.get(
 
             return res.status(500).json({
 
-                success: false,
+                success:
+                    false,
 
                 message:
                     "Failed to fetch invoices."
@@ -744,9 +1451,7 @@ app.get(
 );
 
 
-
-
-//upload invoice
+// upload invoice
 app.post(
     "/invoices",
     authController.protect,
@@ -764,10 +1469,6 @@ app.post(
             );
 
 
-            // =========================================
-            // 1. Make sure invoice has products
-            // =========================================
-
             if (
                 !invoice.items ||
                 invoice.items.length === 0
@@ -782,25 +1483,6 @@ app.post(
 
             }
 
-
-            // =========================================
-            // INVOICE NUMBER VALIDATION
-            // =========================================
-            //
-            // Both invoice types now use their own
-            // human-readable sequence.
-            //
-            // Salesman:
-            // 1, 2, 3...
-            //
-            // Supplier:
-            // 1, 2, 3...
-            //
-            // Frontend / IndexedDB creates the number.
-            // Backend validates and preserves it.
-            //
-            // Backend does NOT replace the invoice number.
-            // =========================================
 
             if (
                 invoice.type === "salesman" ||
@@ -837,20 +1519,9 @@ app.post(
                 }
 
 
-                // Make sure MongoDB receives it as a Number
                 invoice.invoiceNo =
                     invoiceNo;
 
-
-                // =========================================
-                // CHECK EXISTING INTERNAL INVOICE ID
-                //
-                // Important for offline sync retry.
-                //
-                // If the invoice was already saved but
-                // the frontend did not receive the response,
-                // do NOT process stock again.
-                // =========================================
 
                 const existingInvoice =
                     await dbInvoice.findOne({
@@ -867,7 +1538,6 @@ app.post(
                     existingInvoice
                 ) {
 
-                    // Same invoice already exists
                     if (
                         existingInvoice.type ===
                             invoice.type &&
@@ -896,7 +1566,6 @@ app.post(
                     }
 
 
-                    // Same internal ID but different invoice
                     return res.status(
                         409
                     ).json({
@@ -911,18 +1580,6 @@ app.post(
 
                 }
 
-
-                // =========================================
-                // CHECK DUPLICATE HUMAN-READABLE NUMBER
-                // =========================================
-                //
-                // The sequence is independent per type.
-                //
-                // salesman + 1
-                // supplier + 1
-                //
-                // are both valid.
-                // =========================================
 
                 const duplicateInvoice =
                     await dbInvoice.findOne({
@@ -958,10 +1615,6 @@ app.post(
 
             }
 
-
-            // =========================================
-            // 2. CHECK STOCK / VALIDATE ITEMS
-            // =========================================
 
             for (
                 const item
@@ -1008,7 +1661,6 @@ app.post(
                     ) || 0;
 
 
-                // Quantity validation
                 if (
                     quantity < 1
                 ) {
@@ -1025,7 +1677,6 @@ app.post(
                 }
 
 
-                // Return validation
                 if (
                     returnedQuantity < 0
                 ) {
@@ -1058,10 +1709,6 @@ app.post(
 
                 }
 
-
-                // =========================================
-                // SALESMAN / ISSUE STOCK
-                // =========================================
 
                 if (
                     invoice.type ===
@@ -1096,10 +1743,6 @@ app.post(
             }
 
 
-            // =========================================
-            // 3. UPDATE PRODUCT STOCK
-            // =========================================
-
             for (
                 const item
                 of invoice.items
@@ -1118,11 +1761,6 @@ app.post(
                     ) || 0;
 
 
-                // =========================================
-                // SALESMAN / ISSUE STOCK
-                // Decrease stock
-                // =========================================
-
                 if (
                     invoice.type ===
                     "salesman"
@@ -1134,28 +1772,27 @@ app.post(
 
 
                     await dbProduct.updateOne(
+
                         {
                             id:
                                 Number(
                                     item.productId
                                 )
                         },
+
                         {
                             $inc: {
+
                                 qunatity:
                                     -netQuantity
+
                             }
+
                         }
+
                     );
 
                 }
-
-
-                // =========================================
-                // SUPPLIER / PURCHASE STOCK
-                // Increase stock
-                // =========================================
-
                 else if (
                     invoice.type ===
                     "supplier"
@@ -1167,36 +1804,39 @@ app.post(
 
 
                     await dbProduct.updateOne(
+
                         {
                             id:
                                 Number(
                                     item.productId
                                 )
                         },
+
                         {
+
                             $inc: {
+
                                 qunatity:
                                     netQuantity
+
                             },
 
                             $set: {
 
                                 lastPurchase:
-                                    new Date().toISOString()
+                                    new Date()
+                                        .toISOString()
 
                             }
 
                         }
+
                     );
 
                 }
 
             }
 
-
-            // =========================================
-            // 4. SAVE INVOICE
-            // =========================================
 
             console.log(
                 invoice
@@ -1207,10 +1847,6 @@ app.post(
                 invoice
             );
 
-
-            // =========================================
-            // 5. UPDATE SALESMAN BALANCE
-            // =========================================
 
             if (
                 invoice.type ===
@@ -1228,6 +1864,7 @@ app.post(
                         },
 
                         {
+
                             $set: {
 
                                 outstandingBalance:
@@ -1254,10 +1891,6 @@ app.post(
             }
 
 
-            // =========================================
-            // UPDATE SUPPLIER BALANCE
-            // =========================================
-
             if (
                 invoice.type ===
                 "supplier"
@@ -1274,6 +1907,7 @@ app.post(
                         },
 
                         {
+
                             $set: {
 
                                 outstandingBalance:
@@ -1300,6 +1934,7 @@ app.post(
                     },
 
                     {
+
                         $inc: {
 
                             monthlyPurchases:
@@ -1327,6 +1962,7 @@ app.post(
                     },
 
                     {
+
                         $set: {
 
                             lastPayment: {
@@ -1353,10 +1989,6 @@ app.post(
             }
 
 
-            // =========================================
-            // 6. SUCCESS
-            // =========================================
-
             res.status(
                 201
             ).json({
@@ -1369,7 +2001,6 @@ app.post(
 
             });
 
-
         }
         catch (error) {
 
@@ -1378,16 +2009,6 @@ app.post(
                 error
             );
 
-
-            // =========================================
-            // DUPLICATE KEY
-            //
-            // MongoDB unique index protects:
-            //
-            // salesman + invoiceNo
-            // supplier + invoiceNo
-            //
-            // =========================================
 
             if (
                 error?.code ===
@@ -1470,116 +2091,169 @@ app.post(
     }
 );
 
+
 // getting invoice when someone clicks on the table from frontend
-app.get("/invoice/:id",authController.protect,async(req,res)=>{
-const invoice =
-await dbInvoice.findOne({
-id:Number(req.params.id)
-});
+app.get(
+    "/invoice/:id",
+    authController.protect,
+    async (req, res) => {
+
+        const invoice =
+            await dbInvoice.findOne({
+
+                id:
+                    Number(
+                        req.params.id
+                    )
+
+            });
 
 
-if(!invoice){
+        if (
+            !invoice
+        ) {
 
-return res.status(404)
-.json({
-message:"Invoice not found"
-});
+            return res.status(404)
+                .json({
 
-}
+                    message:
+                        "Invoice not found"
 
+                });
 
-res.json(invoice);
-
-
-});
-
+        }
 
 
+        res.json(
+            invoice
+        );
 
+    }
+);
 
 
 // ================= UPDATE CATEGORY =================
 
-app.put("/categories/:id",authController.protect, async (req, res) => {
+app.put(
+    "/categories/:id",
+    authController.protect,
+    async (req, res) => {
 
-    try {
+        try {
 
-        const id = Number(req.params.id);
-
-        const {
-            name,
-            Description
-        } = req.body;
-
-
-        if (!name || name.trim() === "") {
-
-            return res.status(400).json({
-
-                success: false,
-
-                message: "Category name is required"
-
-            });
-
-        }
+            const id =
+                Number(
+                    req.params.id
+                );
 
 
-        const updatedCategory =
-            await dbCategories.findOneAndUpdate(
-
-                { id: id },
-
-                {
-                    name: name.trim(),
-                    Description: Description || ""
-                },
-
-                {
-                    new: true,
-                    runValidators: true
-                }
-
-            );
+            const {
+                name,
+                Description
+            } =
+                req.body;
 
 
-        if (!updatedCategory) {
+            if (
+                !name ||
+                name.trim() === ""
+            ) {
 
-            return res.status(404).json({
+                return res.status(400).json({
 
-                success: false,
+                    success:
+                        false,
 
-                message: "Category not found"
+                    message:
+                        "Category name is required"
 
-            });
+                });
 
-        }
+            }
 
 
-        res.status(200).json({
+            const updatedCategory =
+                await dbCategories.findOneAndUpdate(
 
-            success: true,
+                    {
+                        id:
+                            id
+                    },
 
-            message: "Category updated successfully",
+                    {
 
-            data: updatedCategory
+                        name:
+                            name.trim(),
+
+                        Description:
+                            Description ||
+                            ""
+
+                    },
+
+                    {
+
+                        new: true,
+
+                        runValidators:
+                            true
+
+                    }
+
+                );
+
+
+            if (
+                !updatedCategory
+            ) {
+
+                return res.status(404).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Category not found"
+
+                });
+
+            }
+
+
+            res.status(200).json({
+
+                success:
+                    true,
+
+                message:
+                    "Category updated successfully",
+
+                data:
+                    updatedCategory
 
             });
 
         }
         catch (error) {
 
-            console.error("Update Error:", error);
+            console.error(
+                "Update Error:",
+                error
+            );
 
 
-            // Duplicate category name
-            if (error.code === 11000) {
+            if (
+                error.code ===
+                11000
+            ) {
 
                 return res.status(400).json({
 
-                    success: false,
+                    success:
+                        false,
 
-                    message: "Category name already exists"
+                    message:
+                        "Category name already exists"
 
                 });
 
@@ -1588,321 +2262,601 @@ app.put("/categories/:id",authController.protect, async (req, res) => {
 
             res.status(500).json({
 
-                success: false,
+                success:
+                    false,
 
-                message: "Failed to update category",
+                message:
+                    "Failed to update category",
 
-                error: error.message
+                error:
+                    error.message
 
             });
 
         }
 
-    });
+    }
+);
 
 
+// ================= DELETE CATEGORY =================
 
-    // ================= DELETE CATEGORY =================
-
-    app.delete("/categories/:id",authController.protect,async (req, res) => {
+app.delete(
+    "/categories/:id",
+    authController.protect,
+    async (req, res) => {
 
         try {
 
-            const id = Number(req.params.id);
+            const id =
+                Number(
+                    req.params.id
+                );
 
 
             const deletedCategory =
                 await dbCategories.findOneAndDelete({
 
-                    id: id
+                    id:
+                        id
 
                 });
 
 
-            if (!deletedCategory) {
+            if (
+                !deletedCategory
+            ) {
 
                 return res.status(404).json({
 
-                    success: false,
+                    success:
+                        false,
 
-                    message: "Category not found"
+                    message:
+                        "Category not found"
 
                 });
 
             }
 
-            
+
             res.status(200).json({
 
-                success: true,
+                success:
+                    true,
 
-                message: "Category deleted successfully",
+                message:
+                    "Category deleted successfully",
 
-                data: deletedCategory
+                data:
+                    deletedCategory
 
             });
 
         }
         catch (error) {
 
-            console.error("Delete Error:", error);
+            console.error(
+                "Delete Error:",
+                error
+            );
 
 
             res.status(500).json({
 
-                success: false,
+                success:
+                    false,
 
-                message: "Failed to delete category",
+                message:
+                    "Failed to delete category",
 
-                error: error.message
+                error:
+                    error.message
 
             });
 
         }
 
-    });
+    }
+);
 
 
 // ===========================================================
 // UPDATE PRODUCT
 // ===========================================================
 
-app.put("/products/:id",authController.protect,async (req, res) => {
+app.put(
+    "/products/:id",
+    authController.protect,
+    async (req, res) => {
 
-    try {
+        try {
 
-        const id = Number(req.params.id);
-
-        const {
-            name,
-            company,
-            purchasePrice,
-            salePrice,
-            category,
-            description
-        } = req.body;
+            const id =
+                Number(
+                    req.params.id
+                );
 
 
-        if (!name || name.trim() === "") {
+            const {
+                name,
+                company,
+                purchasePrice,
+                salePrice,
+                category,
+                description
+            } =
+                req.body;
 
-            return res.status(400).json({
-                status: "error",
-                message: "Product name is required"
+
+            if (
+                !name ||
+                name.trim() === ""
+            ) {
+
+                return res.status(400).json({
+
+                    status:
+                        "error",
+
+                    message:
+                        "Product name is required"
+
+                });
+
+            }
+
+
+            const findProduct =
+                await dbProduct.findOne({
+
+                    id:
+                        id
+
+                });
+
+
+            if (
+                findProduct.category !==
+                category
+            ) {
+
+                await dbCategories.findOneAndUpdate(
+
+                    {
+                        name:
+                            findProduct.category
+                    },
+
+                    {
+
+                        $inc: {
+
+                            totalProducts:
+                                -1
+
+                        }
+
+                    }
+
+                );
+
+
+                await dbCategories.findOneAndUpdate(
+
+                    {
+                        name:
+                            category
+                    },
+
+                    {
+
+                        $inc: {
+
+                            totalProducts:
+                                +1
+
+                        }
+
+                    }
+
+                );
+
+            }
+
+
+            if (
+                findProduct.company !==
+                company
+            ) {
+
+                await dbSuppliers.findOneAndUpdate(
+
+                    {
+                        name:
+                            company
+                    },
+
+                    {
+
+                        $inc: {
+
+                            totalProducts:
+                                +1
+
+                        }
+
+                    }
+
+                );
+
+
+                await dbSuppliers.findOneAndUpdate(
+
+                    {
+                        name:
+                            findProduct.company
+                    },
+
+                    {
+
+                        $inc: {
+
+                            totalProducts:
+                                -1
+
+                        }
+
+                    }
+
+                );
+
+            }
+
+
+            const updatedProduct =
+                await dbProduct.findOneAndUpdate(
+
+                    {
+                        id:
+                            id
+                    },
+
+                    {
+
+                        name:
+                            name.trim(),
+
+                        company:
+                            company,
+
+                        purchasePrice:
+                            Number(
+                                purchasePrice
+                            ),
+
+                        salePrice:
+                            Number(
+                                salePrice
+                            ),
+
+                        category:
+                            category,
+
+                        description:
+                            description ||
+                            ""
+
+                    },
+
+                    {
+
+                        new: true,
+
+                        runValidators:
+                            true
+
+                    }
+
+                );
+
+
+            if (
+                !updatedProduct
+            ) {
+
+                return res.status(404).json({
+
+                    status:
+                        "error",
+
+                    message:
+                        "Product not found"
+
+                });
+
+            }
+
+
+            res.status(200).json({
+
+                status:
+                    "success",
+
+                message:
+                    "Product updated successfully",
+
+                data:
+                    updatedProduct
+
             });
 
         }
+        catch (error) {
 
-      const  findProduct=await dbProduct.findOne({
-        id:id
-      })
-if(findProduct.category!==category){
-    await dbCategories.findOneAndUpdate({name:findProduct.category},{
-        $inc:{
-            totalProducts:-1
-        }
-    })
-await dbCategories.findOneAndUpdate({
-   name:category
-},
-{
-    $inc:{
-        totalProducts:+1
-    }
-}
-)
-
-
-
-}
-
-if(findProduct.company!==company){
-    await dbSuppliers.findOneAndUpdate({name:company},{
-        $inc:{
-            totalProducts:+1
-        }
-    })
-    await dbSuppliers.findOneAndUpdate({
-        name:findProduct.company
-    },
-    {
-        $inc:{
-            totalProducts:-1
-        }
-    }
-)
-}
-        const updatedProduct =
-            await dbProduct.findOneAndUpdate(
-
-                { id: id },
-
-                {
-                    name: name.trim(),
-                    company: company,
-                    purchasePrice: Number(purchasePrice),
-                    salePrice: Number(salePrice),
-                    category: category,
-                    description: description || ""
-                },
-
-                {
-                    new: true,
-                    runValidators: true
-                }
-
+            console.error(
+                "Update Product Error:",
+                error
             );
 
 
-        if (!updatedProduct) {
+            res.status(500).json({
 
-            return res.status(404).json({
-                status: "error",
-                message: "Product not found"
+                status:
+                    "error",
+
+                message:
+                    "Failed to update product",
+
+                error:
+                    error.message
+
             });
 
         }
 
-
-        res.status(200).json({
-
-            status: "success",
-
-            message: "Product updated successfully",
-
-            data: updatedProduct
-
-        });
-
     }
-    catch (error) {
-
-        console.error("Update Product Error:", error);
-
-        res.status(500).json({
-
-            status: "error",
-
-            message: "Failed to update product",
-
-            error: error.message
-
-        });
-
-    }
-
-});
-
+);
 
 
 // ===========================================================
 // DELETE PRODUCT
 // ===========================================================
 
-app.delete("/products/:id",authController.protect,async (req, res) => {
+app.delete(
+    "/products/:id",
+    authController.protect,
+    async (req, res) => {
 
-    try {
+        try {
 
-        const id = Number(req.params.id);
+            const id =
+                Number(
+                    req.params.id
+                );
 
 
-        const deletedProduct =
-            await dbProduct.findOneAndDelete({
-                id: id
+            const deletedProduct =
+                await dbProduct.findOneAndDelete({
+
+                    id:
+                        id
+
+                });
+
+
+            if (
+                !deletedProduct
+            ) {
+
+                return res.status(404).json({
+
+                    status:
+                        "error",
+
+                    message:
+                        "Product not found"
+
+                });
+
+            }
+
+
+            const find =
+                deletedProduct.category;
+
+
+            await dbCategories.updateMany(
+                {
+                    name:
+                        find
+                },
+                {
+                    $inc: {
+                        totalProducts:
+                            -1
+                    }
+                }
+            );
+
+
+            res.status(200).json({
+
+                status:
+                    "success",
+
+                message:
+                    "Product deleted successfully",
+
+                data:
+                    deletedProduct
+
             });
 
+        }
+        catch (error) {
 
-        if (!deletedProduct) {
+            console.error(
+                "Delete Product Error:",
+                error
+            );
 
-            return res.status(404).json({
 
-                status: "error",
+            res.status(500).json({
 
-                message: "Product not found"
+                status:
+                    "error",
+
+                message:
+                    "Failed to delete product",
+
+                error:
+                    error.message
 
             });
-
 
         }
 
-         
- const find=deletedProduct.category;
- const updated =await dbCategories.updateMany({name:find},{
-    
-        $inc:{
-        totalProducts:-1
     }
- })
-        res.status(200).json({
+);
 
-            status: "success",
-
-            message: "Product deleted successfully",
-
-            data: deletedProduct
-
-        });
-
-    }
-    catch (error) {
-
-        console.error("Delete Product Error:", error);
-
-        res.status(500).json({
-
-            status: "error",
-
-            message: "Failed to delete product",
-
-            error: error.message
-
-        });
-
-    }
-
-});
 
 // for total today purchase,today issued and last payment
-app.get("/summary",authController.protect,async(req,res)=>{
-    console.log(req.query.id)
-const id=Number(req.query.id);
-console.log(typeof(req.query.id))
-    const startOfToday = new Date();
-    startOfToday.setHours(0, 0, 0, 0);
+app.get(
+    "/summary",
+    authController.protect,
+    async (req, res) => {
 
-    const startOfTomorrow = new Date(startOfToday);
-    startOfTomorrow.setDate(startOfTomorrow.getDate() + 1);
-const todayInvoices=await dbInvoice.find({
-   partyId:id,
-   date:{
-    $gte:startOfToday,
-    $lte:startOfTomorrow
-   }
-}).
-sort({ date: -1 });
-let todayIssued=0;//total purchase made by salesman from the company
-if(todayInvoices.length === 0){
-    return res.status(404).json({
-        success:false,
-        message:"no invoices for today",
-        todayIssued:todayIssued,
-          todayInvoices: [],
-    todayInvoiceLength: 0
-    })
-}
-console.log(todayInvoices)
-//////Summary calculation
+        console.log(
+            req.query.id
+        );
 
-todayInvoices.forEach((invoice)=>{
-   
- todayIssued= invoice.netTotal+todayIssued
-})
- res.status(200).json({status:"success",
-    todayInvoices:todayInvoices,
-    todayIssued:todayIssued,
-    todayInvoiceLength:todayInvoices.length
-});
 
-})
+        const id =
+            Number(
+                req.query.id
+            );
+
+
+        console.log(
+            typeof(
+                req.query.id
+            )
+        );
+
+
+        const startOfToday =
+            new Date();
+
+
+        startOfToday.setHours(
+            0,
+            0,
+            0,
+            0
+        );
+
+
+        const startOfTomorrow =
+            new Date(
+                startOfToday
+            );
+
+
+        startOfTomorrow.setDate(
+            startOfTomorrow.getDate() + 1
+        );
+
+
+        const todayInvoices =
+            await dbInvoice.find({
+
+                partyId:
+                    id,
+
+                date: {
+
+                    $gte:
+                        startOfToday,
+
+                    $lte:
+                        startOfTomorrow
+
+                }
+
+            }).sort({
+                date:
+                    -1
+            });
+
+
+        let todayIssued =
+            0;
+
+
+        if (
+            todayInvoices.length === 0
+        ) {
+
+            return res.status(404).json({
+
+                success:
+                    false,
+
+                message:
+                    "no invoices for today",
+
+                todayIssued:
+                    todayIssued,
+
+                todayInvoices:
+                    [],
+
+                todayInvoiceLength:
+                    0
+
+            });
+
+        }
+
+
+        console.log(
+            todayInvoices
+        );
+
+
+        todayInvoices.forEach(
+            (
+                invoice
+            ) => {
+
+                todayIssued =
+                    invoice.netTotal +
+                    todayIssued;
+
+            }
+        );
+
+
+        res.status(200).json({
+
+            status:
+                "success",
+
+            todayInvoices:
+                todayInvoices,
+
+            todayIssued:
+                todayIssued,
+
+            todayInvoiceLength:
+                todayInvoices.length
+
+        });
+
+    }
+);
+
 
 app.put(
     "/invoice/:id/update-last",
@@ -1911,34 +2865,41 @@ app.put(
 
         try {
 
-            const invoiceId = Number(req.params.id);
+            const invoiceId =
+                Number(
+                    req.params.id
+                );
+
 
             const {
                 items,
                 cash
-            } = req.body;
+            } =
+                req.body;
 
 
-            // ========================================
-            // 1. FIND INVOICE
-            // ========================================
+            const invoice =
+                await dbInvoice.findOne({
 
-            const invoice = await dbInvoice.findOne({
-                id: invoiceId
-            });
+                    id:
+                        invoiceId
 
-            if (!invoice) {
+                });
+
+
+            if (
+                !invoice
+            ) {
 
                 return res.status(404).json({
-                    message: "Invoice not found"
+
+                    message:
+                        "Invoice not found"
+
                 });
 
             }
 
-
-            // ========================================
-            // 2. ONLY SALESMAN / SUPPLIER INVOICES
-            // ========================================
 
             if (
                 invoice.type !== "salesman" &&
@@ -1946,197 +2907,217 @@ app.put(
             ) {
 
                 return res.status(400).json({
+
                     message:
                         "Only salesman or supplier invoices can be edited"
+
                 });
 
             }
 
 
-            // ========================================
-            // 3. FIND LATEST INVOICE FOR THIS PARTY
-            // ========================================
+            const latestInvoice =
+                await dbInvoice
+                    .findOne({
 
-            const latestInvoice = await dbInvoice
-                .findOne({
-                    type: invoice.type,
-                    partyId: Number(invoice.partyId)
-                })
-                .sort({
-                    date: -1,
-                    id: -1
-                });
+                        type:
+                            invoice.type,
 
+                        partyId:
+                            Number(
+                                invoice.partyId
+                            )
 
-            if (!latestInvoice) {
+                    })
+                    .sort({
 
-                return res.status(404).json({
-                    message: "Latest invoice not found"
-                });
+                        date:
+                            -1,
 
-            }
+                        id:
+                            -1
 
+                    });
 
-            // ========================================
-            // 4. SECURITY CHECK
-            // ONLY LATEST INVOICE CAN BE EDITED
-            // ========================================
 
             if (
-                Number(latestInvoice.id) !==
-                Number(invoice.id)
+                !latestInvoice
+            ) {
+
+                return res.status(404).json({
+
+                    message:
+                        "Latest invoice not found"
+
+                });
+
+            }
+
+
+            if (
+                Number(
+                    latestInvoice.id
+                ) !==
+                Number(
+                    invoice.id
+                )
             ) {
 
                 return res.status(400).json({
+
                     message:
                         "Only the most recent invoice can be edited"
+
                 });
 
             }
 
 
-            // ========================================
-            // 5. CASH
-            // ========================================
-
-            const newCash = Math.max(
-                Number(cash || 0),
-                0
-            );
+            const newCash =
+                Math.max(
+                    Number(cash || 0),
+                    0
+                );
 
 
-            // ========================================
-            // 6. RECALCULATE ITEMS
-            // ========================================
+            let subtotal =
+                0;
 
-            let subtotal = 0;
 
-            let nonCommissionableAmount = 0;
+            let nonCommissionableAmount =
+                0;
 
-            const oldItems = Array.isArray(invoice.items)
-                ? invoice.items
-                : [];
+
+            const oldItems =
+                Array.isArray(
+                    invoice.items
+                )
+                    ? invoice.items
+                    : [];
+
 
             const submittedItems =
-                Array.isArray(items)
+                Array.isArray(
+                    items
+                )
                     ? items
                     : [];
 
 
-            const updatedItems = oldItems.map(
-                (oldItem) => {
+            const updatedItems =
+                oldItems.map(
+                    (
+                        oldItem
+                    ) => {
 
-                    // Find edited item
-                    const submittedItem =
-                        submittedItems.find(
-                            item =>
-                                Number(item.productId) ===
-                                Number(oldItem.productId)
-                        );
-
-
-                    // --------------------------------
-                    // RETURN QUANTITY
-                    // --------------------------------
-
-                    let returnQuantity =
-                        Number(
-                            submittedItem?.returnQuantity ??
-                            oldItem.returnQuantity ??
-                            0
-                        );
+                        const submittedItem =
+                            submittedItems.find(
+                                item =>
+                                    Number(
+                                        item.productId
+                                    ) ===
+                                    Number(
+                                        oldItem.productId
+                                    )
+                            );
 
 
-                    const quantity =
-                        Number(oldItem.quantity || 0);
+                        let returnQuantity =
+                            Number(
+                                submittedItem?.returnQuantity ??
+                                oldItem.returnQuantity ??
+                                0
+                            );
 
 
-                    // Cannot be negative
-                    if (returnQuantity < 0) {
-                        returnQuantity = 0;
-                    }
+                        const quantity =
+                            Number(
+                                oldItem.quantity ||
+                                0
+                            );
 
 
-                    // Cannot exceed purchased quantity
-                    if (returnQuantity > quantity) {
-                        returnQuantity = quantity;
-                    }
+                        if (
+                            returnQuantity < 0
+                        ) {
+
+                            returnQuantity =
+                                0;
+
+                        }
 
 
-                    // --------------------------------
-                    // NET QUANTITY
-                    // --------------------------------
+                        if (
+                            returnQuantity >
+                            quantity
+                        ) {
 
-                    const netQuantity =
-                        quantity -
-                        returnQuantity;
+                            returnQuantity =
+                                quantity;
 
-
-                    // --------------------------------
-                    // AMOUNT
-                    // --------------------------------
-
-                    const price =
-                        Number(oldItem.price || 0);
-
-                    const amount =
-                        netQuantity *
-                        price;
+                        }
 
 
-                    subtotal += amount;
+                        const netQuantity =
+                            quantity -
+                            returnQuantity;
 
 
-                    // --------------------------------
-                    // COMMISSIONABLE
-                    // --------------------------------
+                        const price =
+                            Number(
+                                oldItem.price ||
+                                0
+                            );
 
-                    if (
-                        oldItem.commissionApplicable === "no"
-                    ) {
 
-                        nonCommissionableAmount +=
+                        const amount =
+                            netQuantity *
+                            price;
+
+
+                        subtotal +=
                             amount;
 
+
+                        if (
+                            oldItem.commissionApplicable ===
+                            "no"
+                        ) {
+
+                            nonCommissionableAmount +=
+                                amount;
+
+                        }
+
+
+                        return {
+
+                            productId:
+                                oldItem.productId,
+
+                            productName:
+                                oldItem.productName,
+
+                            quantity:
+                                quantity,
+
+                            price:
+                                price,
+
+                            returnQuantity:
+                                returnQuantity,
+
+                            amount:
+                                amount,
+
+                            commissionApplicable:
+                                oldItem.commissionApplicable
+
+                        };
+
                     }
+                );
 
-
-                    // --------------------------------
-                    // RETURN UPDATED ITEM
-                    // --------------------------------
-
-                    return {
-
-                        productId:
-                            oldItem.productId,
-
-                        productName:
-                            oldItem.productName,
-
-                        quantity:
-                            quantity,
-
-                        price:
-                            price,
-
-                        returnQuantity:
-                            returnQuantity,
-
-                        amount:
-                            amount,
-
-                        commissionApplicable:
-                            oldItem.commissionApplicable
-
-                    };
-
-                }
-            );
-
-
-            // ========================================
-            // 7. COMMISSION
-            // ========================================
 
             const commissionableAmount =
                 Math.max(
@@ -2146,26 +3127,19 @@ app.put(
                 );
 
 
-            /*
-             * Keeping your existing calculation:
-             * dynamicComission commission.
-             */
             const commission =
                 commissionableAmount *
-                Number(invoice.dynamicComission);
+                Number(
+                    invoice.dynamicComission
+                );
 
-
-            // ========================================
-            // 8. DISCOUNT
-            // ========================================
 
             const discount =
-                Number(invoice.discount || 0);
+                Number(
+                    invoice.discount ||
+                    0
+                );
 
-
-            // ========================================
-            // 9. NET TOTAL
-            // ========================================
 
             const netTotal =
                 subtotal -
@@ -2173,54 +3147,26 @@ app.put(
                 discount;
 
 
-            // ========================================
-            // 10. CURRENT BILL
-            // ========================================
-
             const currentBill =
                 netTotal -
                 newCash;
 
 
-            // ========================================
-            // 11. ARREARS
-            // ========================================
-
             const arrears =
-                Number(invoice.arrears || 0);
+                Number(
+                    invoice.arrears ||
+                    0
+                );
 
-
-            // ========================================
-            // 12. BALANCE
-            // ========================================
 
             const balance =
                 currentBill +
                 arrears;
 
 
-            // ========================================
-            // 13. PREPARE STOCK OPERATIONS
-            //
-            // IMPORTANT:
-            // Old return comes from the OLD INVOICE ITEM.
-            //
-            // Salesman:
-            // newReturn > oldReturn
-            // stock increases
-            //
-            // newReturn < oldReturn
-            // stock decreases
-            //
-            // Supplier:
-            // newReturn > oldReturn
-            // stock decreases
-            //
-            // newReturn < oldReturn
-            // stock increases
-            // ========================================
+            const stockOperations =
+                [];
 
-            const stockOperations = [];
 
             for (
                 const updatedItem
@@ -2230,18 +3176,27 @@ app.put(
                 const oldItem =
                     oldItems.find(
                         item =>
-                            Number(item.productId) ===
-                            Number(updatedItem.productId)
+                            Number(
+                                item.productId
+                            ) ===
+                            Number(
+                                updatedItem.productId
+                            )
                     );
 
 
                 const product =
                     await dbProduct.findOne({
-                        id: updatedItem.productId
+
+                        id:
+                            updatedItem.productId
+
                     });
 
 
-                if (!product) {
+                if (
+                    !product
+                ) {
 
                     console.log(
                         "Product not found:",
@@ -2249,39 +3204,26 @@ app.put(
                     );
 
                     continue;
+
                 }
 
 
-                // --------------------------------
-                // OLD RETURN
-                // --------------------------------
-                //
-                // Use the return quantity from
-                // the existing invoice being edited.
-                //
-                // Do NOT use product.lastReturn here
-                // because lastReturn belongs to the
-                // product and can be affected by another
-                // invoice.
-                // --------------------------------
-
                 const oldReturn =
                     Number(
-                        oldItem?.returnQuantity || 0
+                        oldItem?.returnQuantity ||
+                        0
                     );
 
 
-                // --------------------------------
-                // NEW RETURN
-                // --------------------------------
-
                 const newReturn =
                     Number(
-                        updatedItem.returnQuantity || 0
+                        updatedItem.returnQuantity ||
+                        0
                     );
 
 
                 let stockDifference;
+
 
                 console.log(
                     invoice.type
@@ -2292,20 +3234,13 @@ app.put(
                     invoice.type === "supplier"
                 ) {
 
-                    /*
-                     * Supplier:
-                     * Increasing return decreases stock.
-                     */
                     stockDifference =
                         oldReturn -
                         newReturn;
 
-                } else {
+                }
+                else {
 
-                    /*
-                     * Salesman:
-                     * Increasing return increases stock.
-                     */
                     stockDifference =
                         newReturn -
                         oldReturn;
@@ -2329,28 +3264,21 @@ app.put(
 
                     availableQuantity:
                         Number(
-                            product.qunatity || 0
+                            product.qunatity ||
+                            0
                         ),
 
                     productName:
                         product.name ||
                         updatedItem.productName ||
-                        String(updatedItem.productId)
+                        String(
+                            updatedItem.productId
+                        )
 
                 });
 
             }
 
-
-            // ========================================
-            // 14. VALIDATE STOCK BEFORE CHANGING ANYTHING
-            //
-            // If stock is going DOWN, make sure the
-            // currently available quantity is enough.
-            //
-            // No stock updates happen before ALL
-            // validation checks pass.
-            // ========================================
 
             for (
                 const operation
@@ -2386,13 +3314,9 @@ app.put(
             }
 
 
-            // ========================================
-            // 15. UPDATE STOCK
-            //
-            // This happens BEFORE invoice.save().
-            // ========================================
+            const appliedStockOperations =
+                [];
 
-            const appliedStockOperations = [];
 
             try {
 
@@ -2404,10 +3328,6 @@ app.put(
                     let updatedProduct;
 
 
-                    // --------------------------------
-                    // STOCK DECREASE
-                    // --------------------------------
-
                     if (
                         operation.stockDifference < 0
                     ) {
@@ -2418,38 +3338,37 @@ app.put(
                             );
 
 
-                        /*
-                         * Check again atomically while
-                         * updating the product.
-                         *
-                         * This prevents stock from going
-                         * below zero if another request
-                         * changes stock between the first
-                         * validation and this update.
-                         */
                         updatedProduct =
                             await dbProduct.findOneAndUpdate(
 
                                 {
+
                                     id:
                                         operation.productId,
 
                                     qunatity: {
+
                                         $gte:
                                             requiredQuantity
+
                                     }
 
                                 },
 
                                 {
+
                                     $inc: {
+
                                         qunatity:
                                             operation.stockDifference
+
                                     },
 
                                     $set: {
+
                                         lastReturn:
                                             operation.newReturn
+
                                     }
 
                                 },
@@ -2460,32 +3379,35 @@ app.put(
 
                             );
 
-
-                    } else if (
+                    }
+                    else if (
                         operation.stockDifference > 0
                     ) {
 
-                        // --------------------------------
-                        // STOCK INCREASE
-                        // --------------------------------
-
                         updatedProduct =
                             await dbProduct.findOneAndUpdate(
 
                                 {
+
                                     id:
                                         operation.productId
+
                                 },
 
                                 {
+
                                     $inc: {
+
                                         qunatity:
                                             operation.stockDifference
+
                                     },
 
                                     $set: {
+
                                         lastReturn:
                                             operation.newReturn
+
                                     }
 
                                 },
@@ -2496,25 +3418,26 @@ app.put(
 
                             );
 
-
-                    } else {
-
-                        // --------------------------------
-                        // NO STOCK CHANGE
-                        // --------------------------------
+                    }
+                    else {
 
                         updatedProduct =
                             await dbProduct.findOneAndUpdate(
 
                                 {
+
                                     id:
                                         operation.productId
+
                                 },
 
                                 {
+
                                     $set: {
+
                                         lastReturn:
                                             operation.newReturn
+
                                     }
 
                                 },
@@ -2528,11 +3451,9 @@ app.put(
                     }
 
 
-                    // --------------------------------
-                    // PRODUCT UPDATE FAILED
-                    // --------------------------------
-
-                    if (!updatedProduct) {
+                    if (
+                        !updatedProduct
+                    ) {
 
                         throw new Error(
                             `Unable to update stock for product ${operation.productId}. Available quantity may have changed.`
@@ -2547,14 +3468,10 @@ app.put(
 
                 }
 
-
-            } catch (
+            }
+            catch (
                 stockError
             ) {
-
-                // --------------------------------
-                // ROLLBACK STOCK CHANGES
-                // --------------------------------
 
                 for (
                     const operation
@@ -2566,26 +3483,34 @@ app.put(
                         await dbProduct.findOneAndUpdate(
 
                             {
+
                                 id:
                                     operation.productId
+
                             },
 
                             {
+
                                 $inc: {
+
                                     qunatity:
                                         -operation.stockDifference
+
                                 },
 
                                 $set: {
+
                                     lastReturn:
                                         operation.oldReturn
+
                                 }
 
                             }
 
                         );
 
-                    } catch (
+                    }
+                    catch (
                         rollbackError
                     ) {
 
@@ -2604,54 +3529,46 @@ app.put(
             }
 
 
-            // ========================================
-            // 16. UPDATE INVOICE
-            //
-            // IMPORTANT:
-            // Stock has already been validated and
-            // updated before saving the invoice.
-            // ========================================
-
             invoice.items =
                 updatedItems;
+
 
             invoice.subtotal =
                 subtotal;
 
+
             invoice.commission =
                 commission;
+
 
             invoice.discount =
                 discount;
 
+
             invoice.netTotal =
                 netTotal;
+
 
             invoice.cash =
                 newCash;
 
+
             invoice.balance =
                 balance;
+
 
             invoice.arrears =
                 arrears;
 
 
-            // ========================================
-            // 17. SAVE INVOICE
-            // ========================================
-
             try {
 
                 await invoice.save();
 
-            } catch (
+            }
+            catch (
                 invoiceSaveError
             ) {
-
-                // --------------------------------
-                // ROLLBACK STOCK IF INVOICE SAVE FAILS
-                // --------------------------------
 
                 for (
                     const operation
@@ -2663,26 +3580,34 @@ app.put(
                         await dbProduct.findOneAndUpdate(
 
                             {
+
                                 id:
                                     operation.productId
+
                             },
 
                             {
+
                                 $inc: {
+
                                     qunatity:
                                         -operation.stockDifference
+
                                 },
 
                                 $set: {
+
                                     lastReturn:
                                         operation.oldReturn
+
                                 }
 
                             }
 
                         );
 
-                    } catch (
+                    }
+                    catch (
                         rollbackError
                     ) {
 
@@ -2701,10 +3626,6 @@ app.put(
             }
 
 
-            // ========================================
-            // 18. UPDATE PARTY BALANCE
-            // ========================================
-
             if (
                 invoice.type === "salesman"
             ) {
@@ -2713,15 +3634,25 @@ app.put(
                     await dbSalesman.findOneAndUpdate(
 
                         {
+
                             id:
-                                Number(invoice.partyId)
+                                Number(
+                                    invoice.partyId
+                                )
+
                         },
 
                         {
+
                             $set: {
+
                                 outstandingBalance:
-                                    Number(invoice.balance)
+                                    Number(
+                                        invoice.balance
+                                    )
+
                             }
+
                         },
 
                         {
@@ -2747,15 +3678,25 @@ app.put(
                     await dbSuppliers.findOneAndUpdate(
 
                         {
+
                             id:
-                                Number(invoice.partyId)
+                                Number(
+                                    invoice.partyId
+                                )
+
                         },
 
                         {
+
                             $set: {
+
                                 outstandingBalance:
-                                    Number(invoice.balance)
+                                    Number(
+                                        invoice.balance
+                                    )
+
                             }
+
                         },
 
                         {
@@ -2770,10 +3711,12 @@ app.put(
                     updatedSupplier
                 );
 
+
                 console.log(
                     "invoice:",
                     invoice.dynamicComission
                 );
+
 
                 console.log(
                     "latestInvoice",
@@ -2782,10 +3725,6 @@ app.put(
 
             }
 
-
-            // ========================================
-            // 19. RESPONSE
-            // ========================================
 
             return res.json({
 
@@ -2796,13 +3735,14 @@ app.put(
 
             });
 
-
-        } catch (error) {
+        }
+        catch (error) {
 
             console.error(
                 "Update invoice error:",
                 error
             );
+
 
             return res.status(500).json({
 
@@ -2818,821 +3758,1204 @@ app.put(
 
     }
 );
-app.get("/salesman/:salesmanId/latest-invoice", authController.protect, async (req, res) => {
-    try {
-        const partyId = Number(req.params.salesmanId);
-        const type = req.query.type;
 
-        if (!["salesman", "supplier"].includes(type)) {
-            return res.status(400).json({
-                message: "Invalid party type"
+
+app.get(
+    "/salesman/:salesmanId/latest-invoice",
+    authController.protect,
+    async (req, res) => {
+
+        try {
+
+            const partyId =
+                Number(
+                    req.params.salesmanId
+                );
+
+
+            const type =
+                req.query.type;
+
+
+            if (
+                ![
+                    "salesman",
+                    "supplier"
+                ].includes(type)
+            ) {
+
+                return res.status(400).json({
+
+                    message:
+                        "Invalid party type"
+
+                });
+
+            }
+
+
+            const latestInvoice =
+                await dbInvoice
+                    .findOne({
+
+                        type:
+                            type,
+
+                        partyId:
+                            partyId
+
+                    })
+                    .sort({
+
+                        date:
+                            -1,
+
+                        id:
+                            -1
+
+                    });
+
+
+            if (
+                !latestInvoice
+            ) {
+
+                return res.status(404).json({
+
+                    message:
+                        `No invoice found for this ${type}`
+
+                });
+
+            }
+
+
+            res.json(
+                latestInvoice
+            );
+
+        }
+        catch (error) {
+
+            console.error(
+                "Latest invoice error:",
+                error
+            );
+
+
+            res.status(500).json({
+
+                message:
+                    "Unable to fetch latest invoice"
+
             });
+
         }
 
-        const latestInvoice = await dbInvoice
-            .findOne({
-                type: type,
-                partyId: partyId
-            })
-            .sort({
-                date: -1,
-                id: -1
+    }
+);
+
+
+app.get(
+    "/suppliers/recent-invoices",
+    authController.protect,
+    async (req, res) => {
+
+        try {
+
+            console.log(
+                req.query.id
+            );
+
+
+            const invoices =
+                await dbInvoice.find({
+
+                    type:
+                        "supplier",
+
+                    partyId:
+                        Number(
+                            req.query.id
+                        )
+
+                })
+                .sort({
+                    date:
+                        -1
+                })
+                .limit(3);
+
+
+            const products =
+                await dbProduct.find({
+
+                    company:
+                        invoices[0]?.partyName
+
+                })
+                .sort({
+                    id:
+                        1
+                })
+                .limit(10);
+
+
+            console.log(
+                products
+            );
+
+
+            res.json({
+
+                status:
+                    "success",
+
+                invoices,
+
+                products
+
             });
 
-        if (!latestInvoice) {
-            return res.status(404).json({
-                message: `No invoice found for this ${type}`
+        }
+        catch (err) {
+
+            console.error(err);
+
+            res.status(500).json({
+
+                status:
+                    "error",
+
+                message:
+                    "Failed to fetch invoices"
+
             });
+
         }
 
-        res.json(latestInvoice);
-
-    } catch (error) {
-        console.error("Latest invoice error:", error);
-
-        res.status(500).json({
-            message: "Unable to fetch latest invoice"
-        });
     }
-});
-
-app.get("/suppliers/recent-invoices",authController.protect,async (req, res) => {
-
-    try {
-        console.log(req.query.id);
-       
-        const invoices = await dbInvoice.find({
-            type: "supplier",
-            partyId: Number(req.query.id)
-        })
-        .sort({ date: -1 })
-        .limit(3);
-         const products=await dbProduct.find({
-            company:invoices[0].partyName
-         }).sort({id:1}).limit(10);
-console.log(products)
-        res.json({
-            status: "success",
-            invoices,
-            products
-        });
-
-    } catch (err) {
-
-        console.error(err);
-
-        res.status(500).json({
-            status: "error",
-            message: "Failed to fetch invoices"
-        });
-
-    }
-
-});
+);
 
 
 // ================= UPDATE SUPPLIER =================
 
-app.patch("/suppliers/:id",authController.protect,async (req, res) => {
+app.patch(
+    "/suppliers/:id",
+    authController.protect,
+    async (req, res) => {
 
-    try {
+        try {
 
-        const id = Number(req.params.id);
-
-        if (isNaN(id)) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid supplier ID"
-            });
-        }
-
-
-        // ----------------------------------------
-        // Only allow these fields to be changed
-        // ----------------------------------------
-
-        const allowedFields = [
-            "companyName",
-            "contactPerson",
-            "phone",
-            "whatsapp",
-            "email",
-            "city",
-            "address",
-            "status",
-            "logo"
-        ];
+            const id =
+                Number(
+                    req.params.id
+                );
 
 
-        const updateData = {};
+            if (
+                isNaN(id)
+            ) {
 
+                return res.status(400).json({
 
-        for (const field of allowedFields) {
+                    success:
+                        false,
 
-            if (req.body[field] !== undefined) {
+                    message:
+                        "Invalid supplier ID"
 
-                updateData[field] = req.body[field];
+                });
 
             }
 
-        }
+
+            const allowedFields = [
+
+                "companyName",
+                "contactPerson",
+                "phone",
+                "whatsapp",
+                "email",
+                "city",
+                "address",
+                "status",
+                "logo"
+
+            ];
 
 
-        // ----------------------------------------
-        // Make sure something was sent
-        // ----------------------------------------
-
-        if (Object.keys(updateData).length === 0) {
-
-            return res.status(400).json({
-                success: false,
-                message: "No valid fields provided for update"
-            });
-
-        }
+            const updateData = {};
 
 
-        // ----------------------------------------
-        // Basic validation
-        // ----------------------------------------
+            for (
+                const field
+                of allowedFields
+            ) {
 
-        if (
-            updateData.companyName !== undefined &&
-            updateData.companyName.trim() === ""
-        ) {
+                if (
+                    req.body[field] !==
+                    undefined
+                ) {
 
-            return res.status(400).json({
-                success: false,
-                message: "Company name cannot be empty"
-            });
+                    updateData[field] =
+                        req.body[field];
 
-        }
-
-
-        if (updateData.email !== undefined) {
-
-            updateData.email =
-                updateData.email.trim().toLowerCase();
-
-        }
-
-
-        // ----------------------------------------
-        // Find and update supplier
-        // ----------------------------------------
-
-        const updatedSupplier =
-            await dbSuppliers.findOneAndUpdate(
-
-                { id: id },
-
-                {
-                    $set: updateData
-                },
-
-                {
-                    new: true,
-                    runValidators: true
                 }
 
+            }
+
+
+            if (
+                Object.keys(
+                    updateData
+                ).length ===
+                0
+            ) {
+
+                return res.status(400).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "No valid fields provided for update"
+
+                });
+
+            }
+
+
+            if (
+                updateData.companyName !==
+                undefined &&
+                updateData.companyName.trim() ===
+                ""
+            ) {
+
+                return res.status(400).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Company name cannot be empty"
+
+                });
+
+            }
+
+
+            if (
+                updateData.email !==
+                undefined
+            ) {
+
+                updateData.email =
+                    updateData.email
+                        .trim()
+                        .toLowerCase();
+
+            }
+
+
+            const updatedSupplier =
+                await dbSuppliers.findOneAndUpdate(
+
+                    {
+                        id:
+                            id
+                    },
+
+                    {
+
+                        $set:
+                            updateData
+
+                    },
+
+                    {
+
+                        new:
+                            true,
+
+                        runValidators:
+                            true
+
+                    }
+
+                );
+
+
+            if (
+                !updatedSupplier
+            ) {
+
+                return res.status(404).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Supplier not found"
+
+                });
+
+            }
+
+
+            res.status(200).json({
+
+                success:
+                    true,
+
+                message:
+                    "Supplier updated successfully",
+
+                data:
+                    updatedSupplier
+
+            });
+
+        }
+        catch (error) {
+
+            console.error(
+                "Update supplier error:",
+                error
             );
 
 
-        // ----------------------------------------
-        // Supplier not found
-        // ----------------------------------------
+            if (
+                error.code ===
+                11000
+            ) {
 
-        if (!updatedSupplier) {
+                return res.status(400).json({
 
-            return res.status(404).json({
-                success: false,
-                message: "Supplier not found"
-            });
+                    success:
+                        false,
 
-        }
+                    message:
+                        "Email already belongs to another supplier"
 
+                });
 
-        // ----------------------------------------
-        // Success
-        // ----------------------------------------
-
-        res.status(200).json({
-
-            success: true,
-
-            message: "Supplier updated successfully",
-
-            data: updatedSupplier
-
-        });
-
-    }
-    catch (error) {
-
-        console.error(
-            "Update supplier error:",
-            error
-        );
+            }
 
 
-        // Duplicate email
-        if (error.code === 11000) {
+            res.status(500).json({
 
-            return res.status(400).json({
-
-                success: false,
+                success:
+                    false,
 
                 message:
-                    "Email already belongs to another supplier"
+                    "Failed to update supplier",
+
+                error:
+                    error.message
 
             });
 
         }
 
-
-        res.status(500).json({
-
-            success: false,
-
-            message:
-                "Failed to update supplier",
-
-            error:
-                error.message
-
-        });
-
     }
+);
 
-});
 
 // ===========================================================
 // DELETE SUPPLIER
 // ===========================================================
 
-app.delete("/suppliers/:id",authController.protect,async (req, res) => {
+app.delete(
+    "/suppliers/:id",
+    authController.protect,
+    async (req, res) => {
 
-    try {
+        try {
 
-        const id = Number(req.params.id);
+            const id =
+                Number(
+                    req.params.id
+                );
 
 
-        if (Number.isNaN(id)) {
+            if (
+                Number.isNaN(id)
+            ) {
 
-            return res.status(400).json({
+                return res.status(400).json({
 
-                success: false,
+                    success:
+                        false,
 
-                message: "Invalid supplier ID"
+                    message:
+                        "Invalid supplier ID"
+
+                });
+
+            }
+
+
+            const supplier =
+                await dbSuppliers.findOne({
+                    id
+                });
+
+
+            if (
+                !supplier
+            ) {
+
+                return res.status(404).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Supplier not found"
+
+                });
+
+            }
+
+
+            const deletedSupplier =
+                await dbSuppliers.findOneAndDelete({
+                    id
+                });
+
+
+            res.status(200).json({
+
+                success:
+                    true,
+
+                message:
+                    "Supplier deleted successfully",
+
+                data:
+                    deletedSupplier
+
+            });
+
+        }
+        catch (error) {
+
+            console.error(
+                "Delete supplier error:",
+                error
+            );
+
+
+            res.status(500).json({
+
+                success:
+                    false,
+
+                message:
+                    "Failed to delete supplier"
 
             });
 
         }
 
-
-        // ---------------------------------------
-        // Check supplier exists
-        // ---------------------------------------
-
-        const supplier =
-            await dbSuppliers.findOne({ id });
-
-
-        if (!supplier) {
-
-            return res.status(404).json({
-
-                success: false,
-
-                message: "Supplier not found"
-
-            });
-
-        }
-
-
-        // ---------------------------------------
-        // Delete supplier
-        // ---------------------------------------
-
-        const deletedSupplier =
-            await dbSuppliers.findOneAndDelete({ id });
-
-
-        res.status(200).json({
-
-            success: true,
-
-            message: "Supplier deleted successfully",
-
-            data: deletedSupplier
-
-        });
-
     }
-    catch (error) {
-
-        console.error(
-            "Delete supplier error:",
-            error
-        );
-
-
-        res.status(500).json({
-
-            success: false,
-
-            message: "Failed to delete supplier",
-
-            error: error.message
-
-        });
-
-    }
-
-});
+);
 
 
 // ===========================================================
 // GET SINGLE SUPPLIER
 // ===========================================================
 
-app.get("/suppliers/:id",authController.protect, async (req,res) => {
+app.get(
+    "/suppliers/:id",
+    authController.protect,
+    async (req, res) => {
 
-    try {
-        console.log(req.cookies.token)
+        try {
 
-        const id = Number(req.params.id);
+            console.log(
+                req.cookies.token
+            );
 
-        if (Number.isNaN(id)) {
 
-            return res.status(400).json({
-                success: false,
-                message: "Invalid supplier ID"
+            const id =
+                Number(
+                    req.params.id
+                );
+
+
+            if (
+                Number.isNaN(id)
+            ) {
+
+                return res.status(400).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Invalid supplier ID"
+
+                });
+
+            }
+
+
+            const supplier =
+                await dbSuppliers.findOne({
+
+                    id:
+                        id
+
+                });
+
+
+            if (
+                !supplier
+            ) {
+
+                return res.status(404).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Supplier not found"
+
+                });
+
+            }
+
+
+            res.status(200).json({
+
+                success:
+                    true,
+
+                data:
+                    supplier
+
+            });
+
+        }
+        catch (error) {
+
+            console.error(
+                "Get supplier error:",
+                error
+            );
+
+
+            res.status(500).json({
+
+                success:
+                    false,
+
+                message:
+                    "Failed to fetch supplier",
+
+                error:
+                    error.message
+
             });
 
         }
 
-
-        const supplier =
-            await dbSuppliers.findOne({
-                id: id
-            });
-
-
-        if (!supplier) {
-
-            return res.status(404).json({
-                success: false,
-                message: "Supplier not found"
-            });
-
-        }
-
-
-        res.status(200).json({
-
-            success: true,
-
-            data: supplier
-
-        });
-
     }
-    catch (error) {
-
-        console.error(
-            "Get supplier error:",
-            error
-        );
-
-        res.status(500).json({
-
-            success: false,
-
-            message:
-                "Failed to fetch supplier",
-
-            error:
-                error.message
-
-        });
-
-    }
-
-});
+);
 
 
 // ===========================================================
 // GET SUPPLIER INVOICES
 // ===========================================================
 
-app.get("/suppliers/:id/invoices",authController.protect,async (req, res) => {
+app.get(
+    "/suppliers/:id/invoices",
+    authController.protect,
+    async (req, res) => {
 
-    try {
+        try {
 
-        const id =
-            Number(req.params.id);
+            const id =
+                Number(
+                    req.params.id
+                );
 
 
-        if (Number.isNaN(id)) {
+            if (
+                Number.isNaN(id)
+            ) {
 
-            return res.status(400).json({
-                success: false,
-                message: "Invalid supplier ID"
+                return res.status(400).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Invalid supplier ID"
+
+                });
+
+            }
+
+
+            const invoices =
+                await dbInvoice
+                    .find({
+
+                        type:
+                            "supplier",
+
+                        partyId:
+                            id
+
+                    })
+                    .sort({
+
+                        date:
+                            -1
+
+                    });
+
+
+            res.json({
+
+                success:
+                    true,
+
+                invoices
+
+            });
+
+        }
+        catch (error) {
+
+            console.error(
+                "Supplier invoices error:",
+                error
+            );
+
+
+            res.status(500).json({
+
+                success:
+                    false,
+
+                message:
+                    "Failed to fetch supplier invoices"
+
             });
 
         }
 
-
-        const invoices =
-            await dbInvoice
-                .find({
-                    type: "supplier",
-                    partyId: id
-                })
-                .sort({
-                    date: -1
-                });
-
-
-        res.json({
-
-            success: true,
-
-            invoices
-
-        });
-
     }
-    catch (error) {
+);
 
-        console.error(
-            "Supplier invoices error:",
-            error
-        );
-
-
-        res.status(500).json({
-
-            success: false,
-
-            message:
-                "Failed to fetch supplier invoices",
-
-            error:
-                error.message
-
-        });
-
-    }
-
-});
 
 // ===========================================================
 // GET SUPPLIER PRODUCTS
 // ===========================================================
 
-app.get("/suppliers/:id/products",authController.protect, async (req, res) => {
+app.get(
+    "/suppliers/:id/products",
+    authController.protect,
+    async (req, res) => {
 
-    try {
+        try {
 
-        const id =
-            Number(req.params.id);
+            const id =
+                Number(
+                    req.params.id
+                );
 
 
-        if (Number.isNaN(id)) {
+            if (
+                Number.isNaN(id)
+            ) {
 
-            return res.status(400).json({
-                success: false,
-                message: "Invalid supplier ID"
+                return res.status(400).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Invalid supplier ID"
+
+                });
+
+            }
+
+
+            const supplier =
+                await dbSuppliers.findOne({
+
+                    id:
+                        id
+
+                });
+
+
+            if (
+                !supplier
+            ) {
+
+                return res.status(404).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Supplier not found"
+
+                });
+
+            }
+
+
+            const products =
+                await dbProduct.find({
+
+                    company:
+                        supplier.companyName
+
+                })
+                .sort({
+
+                    id:
+                        1
+
+                });
+
+
+            res.json({
+
+                success:
+                    true,
+
+                products
+
+            });
+
+        }
+        catch (error) {
+
+            console.error(
+                "Supplier products error:",
+                error
+            );
+
+
+            res.status(500).json({
+
+                success:
+                    false,
+
+                message:
+                    "Failed to fetch supplier products"
+
             });
 
         }
 
+    }
+);
 
-        const supplier =
-            await dbSuppliers.findOne({
-                id: id
+
+// ===========================================================
+// DASHBOARD
+// ===========================================================
+
+app.get(
+    "/dashboard",
+    authController.protect,
+    async (req, res) => {
+
+        try {
+
+            const now =
+                new Date();
+
+
+            const startOfDay =
+                new Date(
+
+                    now.getFullYear(),
+                    now.getMonth(),
+                    now.getDate()
+
+                );
+
+
+            const endOfDay =
+                new Date(
+
+                    now.getFullYear(),
+                    now.getMonth(),
+                    now.getDate() + 1
+
+                );
+
+
+            const products =
+                await dbProduct.find()
+                    .select(
+                        "id name company qunatity salePrice purchasePrice category"
+                    )
+                    .lean();
+
+
+            const totalSalesmen =
+                await dbSalesman.countDocuments({
+
+                    status:
+                        true
+
+                });
+
+
+            const stockResult =
+                await dbProduct.aggregate([
+
+                    {
+
+                        $group: {
+
+                            _id:
+                                null,
+
+                            totalStock: {
+
+                                $sum: {
+
+                                    $ifNull: [
+                                        "$qunatity",
+                                        0
+                                    ]
+
+                                }
+
+                            }
+
+                        }
+
+                    }
+
+                ]);
+
+
+            const totalStocks =
+                stockResult[0]?.totalStock ||
+                0;
+
+
+            const stockOverview =
+                products.map(
+                    product => {
+
+                        const stock =
+                            Number(
+                                product.qunatity
+                            ) || 0;
+
+
+                        const salePrice =
+                            Number(
+                                product.salePrice
+                            ) || 0;
+
+
+                        return {
+
+                            id:
+                                product.id,
+
+                            productName:
+                                product.name,
+
+                            brand:
+                                product.company,
+
+                            stock:
+                                stock,
+
+                            salePrice:
+                                salePrice,
+
+                            totalValue:
+                                stock *
+                                salePrice
+
+                        };
+
+                    }
+                );
+
+
+            const todayInvoices =
+                await dbInvoice.find({
+
+                    type:
+                        "salesman",
+
+                    date: {
+
+                        $gte:
+                            startOfDay,
+
+                        $lt:
+                            endOfDay
+
+                    }
+
+                }).lean();
+
+
+            const todayIssued =
+                todayInvoices.length;
+
+
+            const todaySalesValue =
+                todayInvoices.reduce(
+
+                    (
+                        sum,
+                        invoice
+                    ) => {
+
+                        return sum +
+                            (
+                                Number(
+                                    invoice.netTotal
+                                ) || 0
+                            );
+
+                    },
+                    0
+
+                );
+
+
+            const recentInvoiceDocs =
+                await dbInvoice.find()
+                    .sort({
+                        date:
+                            -1
+                    })
+                    .limit(5)
+                    .lean();
+
+
+            const recentInvoices =
+                recentInvoiceDocs.map(
+                    invoice => {
+
+                        return {
+
+                            id:
+                                invoice._id,
+
+                            invoiceNo:
+                                invoice.id,
+
+                            date:
+                                invoice.date,
+
+                            salesman:
+                                invoice.partyName,
+
+                            total:
+                                Number(
+                                    invoice.netTotal
+                                ) || 0
+
+                        };
+
+                    }
+                );
+
+
+            const topSalesmen =
+                await dbInvoice.aggregate([
+
+                    {
+
+                        $match: {
+
+                            type:
+                                "salesman"
+
+                        }
+
+                    },
+
+                    {
+
+                        $group: {
+
+                            _id:
+                                "$partyId",
+
+                            name: {
+
+                                $first:
+                                    "$partyName"
+
+                            },
+
+                            totalSales: {
+
+                                $sum: {
+
+                                    $ifNull: [
+                                        "$netTotal",
+                                        0
+                                    ]
+
+                                }
+
+                            },
+
+                            totalInvoices: {
+
+                                $sum:
+                                    1
+
+                            }
+
+                        }
+
+                    },
+
+                    {
+
+                        $sort: {
+
+                            totalSales:
+                                -1
+
+                        }
+
+                    },
+
+                    {
+
+                        $limit:
+                            5
+
+                    }
+
+                ]);
+
+
+            const maxSales =
+                topSalesmen.length > 0
+                    ? topSalesmen[0].totalSales
+                    : 0;
+
+
+            const formattedTopSalesmen =
+                topSalesmen.map(
+                    salesman => {
+
+                        return {
+
+                            id:
+                                salesman._id,
+
+                            name:
+                                salesman.name ||
+                                "-",
+
+                            totalSales:
+                                salesman.totalSales ||
+                                0,
+
+                            totalInvoices:
+                                salesman.totalInvoices ||
+                                0,
+
+                            percentage:
+                                maxSales > 0
+                                    ? Math.round(
+                                        (
+                                            salesman.totalSales /
+                                            maxSales
+                                        ) *
+                                        100
+                                    )
+                                    : 0
+
+                        };
+
+                    }
+                );
+
+
+            res.json({
+
+                success:
+                    true,
+
+                stats: {
+
+                    totalProducts:
+                        products.length,
+
+                    totalStocks,
+
+                    totalSalesmen,
+
+                    todayIssued,
+
+                    todaySalesValue
+
+                },
+
+                stockOverview,
+
+                recentInvoices,
+
+                topSalesmen:
+                    formattedTopSalesmen
+
             });
 
+        }
+        catch (error) {
 
-        if (!supplier) {
+            console.error(
+                "Dashboard Error:",
+                error
+            );
 
-            return res.status(404).json({
-                success: false,
-                message: "Supplier not found"
+
+            res.status(500).json({
+
+                success:
+                    false,
+
+                message:
+                    "Failed to load dashboard",
+
+                error:
+                    error.message
+
             });
 
         }
 
-
-        const products =
-            await dbProduct.find({
-                company:
-                    supplier.companyName
-            })
-            .sort({
-                id: 1
-            });
-
-
-        res.json({
-
-            success: true,
-
-            products
-
-        });
-
     }
-    catch (error) {
+);
 
-        console.error(
-            "Supplier products error:",
-            error
-        );
 
+app.get(
+    '/getMe',
+    authController.protect,
+    authController.GetMe
+);
 
-        res.status(500).json({
-
-            success: false,
-
-            message:
-                "Failed to fetch supplier products",
-
-            error:
-                error.message
-
-        });
-
-    }
-
-});
-
-app.get("/dashboard",authController.protect, async (req, res) => {
-    try {
-
-        // ==========================================
-        // DATE RANGE
-        // ==========================================
-
-        const now = new Date();
-
-        const startOfDay = new Date(
-            now.getFullYear(),
-            now.getMonth(),
-            now.getDate()
-        );
-
-        const endOfDay = new Date(
-            now.getFullYear(),
-            now.getMonth(),
-            now.getDate() + 1
-        );
-
-
-        // ==========================================
-        // 1. PRODUCTS
-        // ==========================================
-
-        const products = await dbProduct.find()
-            .select(
-                "id name company qunatity salePrice purchasePrice category"
-            )
-            .lean();
-
-
-        // ==========================================
-        // 2. SALESMEN
-        // ==========================================
-
-        const totalSalesmen = await dbSalesman.countDocuments({
-            status: true
-        });
-
-
-        // ==========================================
-        // 3. TOTAL STOCK
-        // ==========================================
-
-        const stockResult = await dbProduct.aggregate([
-            {
-                $group: {
-                    _id: null,
-                    totalStock: {
-                        $sum: {
-                            $ifNull: ["$qunatity", 0]
-                        }
-                    }
-                }
-            }
-        ]);
-
-        const totalStocks =
-            stockResult[0]?.totalStock || 0;
-
-
-        // ==========================================
-        // 4. STOCK OVERVIEW
-        // ==========================================
-
-        const stockOverview = products.map(product => {
-
-            const stock = Number(product.qunatity) || 0;
-
-            const salePrice = Number(product.salePrice) || 0;
-
-            return {
-                id: product.id,
-                productName: product.name,
-                brand: product.company,
-                stock: stock,
-                salePrice: salePrice,
-                totalValue: stock * salePrice
-            };
-
-        });
-
-
-        // ==========================================
-        // 5. TODAY'S INVOICES
-        // ==========================================
-
-        const todayInvoices = await dbInvoice.find({
-            type: "salesman",
-            date: {
-                $gte: startOfDay,
-                $lt: endOfDay
-            }
-        }).lean();
-
-
-        // ==========================================
-        // 6. TODAY ISSUED
-        // ==========================================
-
-        const todayIssued = todayInvoices.length;
-
-
-        // ==========================================
-        // 7. TODAY SALES VALUE
-        // ==========================================
-
-        const todaySalesValue = todayInvoices.reduce(
-            (sum, invoice) => {
-                return sum + (Number(invoice.netTotal) || 0);
-            },
-            0
-        );
-
-
-        // ==========================================
-        // 8. RECENT INVOICES
-        // ==========================================
-
-        const recentInvoiceDocs = await dbInvoice.find()
-            .sort({ date: -1 })
-            .limit(5)
-            .lean();
-
-
-        const recentInvoices = recentInvoiceDocs.map(invoice => {
-
-            return {
-                id: invoice._id,
-
-                invoiceNo: invoice.id,
-
-                date: invoice.date,
-
-                salesman:
-                  invoice.partyName,
-                       
-
-                total: Number(invoice.netTotal) || 0
-            };
-
-        });
-
-
-        // ==========================================
-        // 9. TOP SALESMEN
-        // ==========================================
-
-        const topSalesmen = await dbInvoice.aggregate([
-
-            {
-                $match: {
-                    type: "salesman"
-                }
-            },
-
-            {
-                $group: {
-                    _id: "$partyId",
-
-                    name: {
-                        $first: "$partyName"
-                    },
-
-                    totalSales: {
-                        $sum: {
-                            $ifNull: ["$netTotal", 0]
-                        }
-                    },
-
-                    totalInvoices: {
-                        $sum: 1
-                    }
-                }
-            },
-
-            {
-                $sort: {
-                    totalSales: -1
-                }
-            },
-
-            {
-                $limit: 5
-            }
-
-        ]);
-
-
-        // ==========================================
-        // 10. FIND MAX SALES
-        // ==========================================
-
-        const maxSales =
-            topSalesmen.length > 0
-                ? topSalesmen[0].totalSales
-                : 0;
-
-
-        const formattedTopSalesmen =
-            topSalesmen.map(salesman => {
-
-                return {
-                    id: salesman._id,
-                    name: salesman.name || "-",
-                    totalSales: salesman.totalSales || 0,
-                    totalInvoices: salesman.totalInvoices || 0,
-
-                    percentage:
-                        maxSales > 0
-                            ? Math.round(
-                                (salesman.totalSales / maxSales) * 100
-                            )
-                            : 0
-                };
-
-            });
-
-
-        // ==========================================
-        // 11. RESPONSE
-        // ==========================================
-
-        res.json({
-
-            success: true,
-
-            stats: {
-                totalProducts: products.length,
-                totalStocks,
-                totalSalesmen,
-                todayIssued,
-                todaySalesValue
-            },
-
-            stockOverview,
-
-            recentInvoices,
-
-            topSalesmen:
-                formattedTopSalesmen
-
-        });
-
-
-    } catch (error) {
-
-        console.error("Dashboard Error:", error);
-
-        res.status(500).json({
-            success: false,
-            message: "Failed to load dashboard",
-            error: error.message
-        });
-
-    }
-});
-
-
-app.get('/getMe',authController.protect,authController.GetMe
-)
 
 // ============================================================
 // GET ALL EXPENSES
@@ -3645,18 +4968,34 @@ app.get(
 
         try {
 
-            const expenses =
+            const expenseDocs =
                 await ExpenseInvoice
                     .find()
                     .sort({
-                        date: -1,
-                        _id: -1
+
+                        date:
+                            -1,
+
+                        _id:
+                            -1
+
                     })
                     .lean();
 
+
+            const expenses =
+                expenseDocs.map(
+                    formatExpenseWithBalance
+                );
+
+
             res.status(200).json({
-                success: true,
+
+                success:
+                    true,
+
                 expenses
+
             });
 
         }
@@ -3667,10 +5006,15 @@ app.get(
                 error
             );
 
+
             res.status(500).json({
-                success: false,
+
+                success:
+                    false,
+
                 message:
                     "Failed to fetch expenses."
+
             });
 
         }
@@ -3693,7 +5037,9 @@ app.post(
             const body =
                 req.body || {};
 
-            let profileId = null;
+
+            let profileId =
+                null;
 
 
             // ------------------------------------------------
@@ -3703,7 +5049,9 @@ app.post(
             if (
                 body.profileId !== undefined &&
                 body.profileId !== null &&
-                String(body.profileId).trim() !== ""
+                String(
+                    body.profileId
+                ).trim() !== ""
             ) {
 
                 profileId =
@@ -3713,6 +5061,7 @@ app.post(
 
 
                 let profile;
+
 
                 try {
 
@@ -3725,50 +5074,70 @@ app.post(
                 catch (error) {
 
                     return res.status(400).json({
-                        success: false,
+
+                        success:
+                            false,
+
                         message:
                             "Invalid expense profile."
+
                     });
 
                 }
 
 
-                if (!profile) {
+                if (
+                    !profile
+                ) {
 
                     return res.status(404).json({
-                        success: false,
+
+                        success:
+                            false,
+
                         message:
                             "Expense profile not found."
+
                     });
 
                 }
 
 
-                // Salary expense must belong to worker
                 if (
-                    body.expenseType === "salary" &&
-                    profile.profileType !== "worker"
+                    body.expenseType ===
+                    "salary" &&
+                    profile.profileType !==
+                    "worker"
                 ) {
 
                     return res.status(400).json({
-                        success: false,
+
+                        success:
+                            false,
+
                         message:
                             "Salary expenses must use a worker profile."
+
                     });
 
                 }
 
 
-                // General expense must belong to vendor
                 if (
-                    body.expenseType === "general" &&
-                    profile.profileType !== "vendor"
+                    body.expenseType ===
+                    "general" &&
+                    profile.profileType !==
+                    "vendor"
                 ) {
 
                     return res.status(400).json({
-                        success: false,
+
+                        success:
+                            false,
+
                         message:
                             "General expenses must use a vendor profile."
+
                     });
 
                 }
@@ -3780,23 +5149,35 @@ app.post(
             // BASIC VALIDATION
             // ------------------------------------------------
 
-            if (!body.id) {
+            if (
+                !body.id
+            ) {
 
                 return res.status(400).json({
-                    success: false,
+
+                    success:
+                        false,
+
                     message:
                         "Expense ID is required."
+
                 });
 
             }
 
 
-            if (!body.invoiceNo) {
+            if (
+                !body.invoiceNo
+            ) {
 
                 return res.status(400).json({
-                    success: false,
+
+                    success:
+                        false,
+
                     message:
                         "Invoice number is required."
+
                 });
 
             }
@@ -3814,20 +5195,90 @@ app.post(
             ) {
 
                 return res.status(400).json({
-                    success: false,
+
+                    success:
+                        false,
+
                     message:
                         "Expense amount must be greater than zero."
+
                 });
 
             }
 
 
-            if (!body.date) {
+            if (
+                !body.date
+            ) {
 
                 return res.status(400).json({
-                    success: false,
+
+                    success:
+                        false,
+
                     message:
                         "Expense date is required."
+
+                });
+
+            }
+
+
+            const expenseDate =
+                new Date(
+                    body.date
+                );
+
+
+            if (
+                Number.isNaN(
+                    expenseDate.getTime()
+                )
+            ) {
+
+                return res.status(400).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Invalid expense date."
+
+                });
+
+            }
+
+
+            // ------------------------------------------------
+            // PAYMENT HISTORY VALIDATION
+            // ------------------------------------------------
+
+            let normalizedPaymentHistory =
+                null;
+
+
+            try {
+
+                normalizedPaymentHistory =
+                    normalizePaymentHistory(
+
+                        body.paymentHistory,
+
+                        amount
+
+                    );
+
+            }
+            catch (error) {
+
+                return res.status(400).json({
+
+                    success:
+                        false,
+
+                    message:
+                        error.message
+
                 });
 
             }
@@ -3838,12 +5289,60 @@ app.post(
             // ------------------------------------------------
 
             const {
+
                 _id,
                 __v,
                 createdAt,
                 updatedAt,
+                paymentHistory: ignoredPaymentHistory,
                 ...expenseData
-            } = body;
+
+            } =
+                body;
+
+
+            const updateData = {
+
+                ...expenseData,
+
+                id:
+                    String(
+                        body.id
+                    ),
+
+                invoiceNo:
+                    String(
+                        body.invoiceNo
+                    ),
+
+                type:
+                    "expense",
+
+                profileId,
+
+                amount,
+
+                date:
+                    expenseDate
+
+            };
+
+
+            // Only update paymentHistory when the client
+            // actually supplied it.
+            //
+            // This preserves an existing invoice's payments
+            // during ordinary updates/retries that do not
+            // send the paymentHistory field.
+            if (
+                normalizedPaymentHistory !==
+                null
+            ) {
+
+                updateData.paymentHistory =
+                    normalizedPaymentHistory;
+
+            }
 
 
             // ------------------------------------------------
@@ -3853,52 +5352,59 @@ app.post(
             const expense =
                 await ExpenseInvoice
                     .findOneAndUpdate(
+
                         {
+
                             id:
-                                String(body.id)
+                                String(
+                                    body.id
+                                )
+
                         },
 
                         {
-                            $set: {
-                                ...expenseData,
 
-                                id:
-                                    String(body.id),
+                            $set:
+                                updateData
 
-                                invoiceNo:
-                                    String(
-                                        body.invoiceNo
-                                    ),
-
-                                type:
-                                    "expense",
-
-                                profileId,
-
-                                amount,
-
-                                date:
-                                    new Date(
-                                        body.date
-                                    )
-                            }
                         },
 
                         {
-                            new: true,
-                            upsert: true,
-                            setDefaultsOnInsert: true,
-                            runValidators: true
+
+                            new:
+                                true,
+
+                            upsert:
+                                true,
+
+                            setDefaultsOnInsert:
+                                true,
+
+                            runValidators:
+                                true
+
                         }
+
                     );
 
 
+            const formattedExpense =
+                formatExpenseWithBalance(
+                    expense
+                );
+
+
             res.status(200).json({
-                success: true,
+
+                success:
+                    true,
+
                 message:
                     "Expense invoice saved successfully.",
+
                 expense:
-                    expense.toObject()
+                    formattedExpense
+
             });
 
         }
@@ -3909,10 +5415,15 @@ app.post(
                 error
             );
 
+
             res.status(500).json({
-                success: false,
+
+                success:
+                    false,
+
                 message:
                     "Failed to save expense invoice."
+
             });
 
         }
@@ -3946,12 +5457,18 @@ app.put(
             // BASIC ID VALIDATION
             // ------------------------------------------------
 
-            if (!id) {
+            if (
+                !id
+            ) {
 
                 return res.status(400).json({
-                    success: false,
+
+                    success:
+                        false,
+
                     message:
                         "Expense ID is required."
+
                 });
 
             }
@@ -3967,12 +5484,18 @@ app.put(
                 });
 
 
-            if (!existingExpense) {
+            if (
+                !existingExpense
+            ) {
 
                 return res.status(404).json({
-                    success: false,
+
+                    success:
+                        false,
+
                     message:
                         "Expense invoice not found."
+
                 });
 
             }
@@ -3980,27 +5503,28 @@ app.put(
 
             // ------------------------------------------------
             // PROFILE ID
-            //
-            // If profileId is supplied, validate and update it.
-            // If it is not supplied, preserve the existing one.
             // ------------------------------------------------
 
             let profileId =
-                existingExpense.profileId || null;
+                existingExpense.profileId ||
+                null;
 
 
             if (
-                body.profileId !== undefined
+                body.profileId !==
+                undefined
             ) {
 
                 if (
-                    body.profileId === null ||
+                    body.profileId ===
+                    null ||
                     String(
                         body.profileId
                     ).trim() === ""
                 ) {
 
-                    profileId = null;
+                    profileId =
+                        null;
 
                 }
                 else {
@@ -4013,6 +5537,7 @@ app.put(
 
                     let profile;
 
+
                     try {
 
                         profile =
@@ -4024,50 +5549,70 @@ app.put(
                     catch (error) {
 
                         return res.status(400).json({
-                            success: false,
+
+                            success:
+                                false,
+
                             message:
                                 "Invalid expense profile."
+
                         });
 
                     }
 
 
-                    if (!profile) {
+                    if (
+                        !profile
+                    ) {
 
                         return res.status(404).json({
-                            success: false,
+
+                            success:
+                                false,
+
                             message:
                                 "Expense profile not found."
+
                         });
 
                     }
 
 
-                    // Salary expense must belong to worker
                     if (
-                        body.expenseType === "salary" &&
-                        profile.profileType !== "worker"
+                        body.expenseType ===
+                        "salary" &&
+                        profile.profileType !==
+                        "worker"
                     ) {
 
                         return res.status(400).json({
-                            success: false,
+
+                            success:
+                                false,
+
                             message:
                                 "Salary expenses must use a worker profile."
+
                         });
 
                     }
 
 
-                    // General expense must belong to vendor
                     if (
-                        body.expenseType === "general" &&
-                        profile.profileType !== "vendor"
+                        body.expenseType ===
+                        "general" &&
+                        profile.profileType !==
+                        "vendor"
                     ) {
 
                         return res.status(400).json({
-                            success: false,
+
+                            success:
+                                false,
+
                             message:
                                 "General expenses must use a vendor profile."
+
                         });
 
                     }
@@ -4077,17 +5622,10 @@ app.put(
             }
             else {
 
-                // --------------------------------------------
-                // PROFILE TYPE VALIDATION
-                //
-                // If the request does not send profileId,
-                // use the existing profile to validate any
-                // changed expense type.
-                // --------------------------------------------
-
                 if (
                     existingExpense.profileId &&
-                    body.expenseType !== undefined
+                    body.expenseType !==
+                    undefined
                 ) {
 
                     const existingProfile =
@@ -4095,16 +5633,23 @@ app.put(
                             existingExpense.profileId
                         );
 
+
                     if (
                         existingProfile &&
-                        body.expenseType === "salary" &&
-                        existingProfile.profileType !== "worker"
+                        body.expenseType ===
+                        "salary" &&
+                        existingProfile.profileType !==
+                        "worker"
                     ) {
 
                         return res.status(400).json({
-                            success: false,
+
+                            success:
+                                false,
+
                             message:
                                 "Salary expenses must use a worker profile."
+
                         });
 
                     }
@@ -4112,14 +5657,20 @@ app.put(
 
                     if (
                         existingProfile &&
-                        body.expenseType === "general" &&
-                        existingProfile.profileType !== "vendor"
+                        body.expenseType ===
+                        "general" &&
+                        existingProfile.profileType !==
+                        "vendor"
                     ) {
 
                         return res.status(400).json({
-                            success: false,
+
+                            success:
+                                false,
+
                             message:
                                 "General expenses must use a vendor profile."
+
                         });
 
                     }
@@ -4145,9 +5696,13 @@ app.put(
             ) {
 
                 return res.status(400).json({
-                    success: false,
+
+                    success:
+                        false,
+
                     message:
                         "Expense amount must be greater than zero."
+
                 });
 
             }
@@ -4157,13 +5712,92 @@ app.put(
             // DATE VALIDATION
             // ------------------------------------------------
 
-            if (!body.date) {
+            if (
+                !body.date
+            ) {
 
                 return res.status(400).json({
-                    success: false,
+
+                    success:
+                        false,
+
                     message:
                         "Expense date is required."
+
                 });
+
+            }
+
+
+            const expenseDate =
+                new Date(
+                    body.date
+                );
+
+
+            if (
+                Number.isNaN(
+                    expenseDate.getTime()
+                )
+            ) {
+
+                return res.status(400).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Invalid expense date."
+
+                });
+
+            }
+
+
+            // ------------------------------------------------
+            // PAYMENT HISTORY
+            // ------------------------------------------------
+            //
+            // If paymentHistory is supplied, validate it.
+            //
+            // If it is not supplied, preserve the existing
+            // payment history.
+            // ------------------------------------------------
+
+            let normalizedPaymentHistory =
+                null;
+
+
+            if (
+                body.paymentHistory !==
+                undefined
+            ) {
+
+                try {
+
+                    normalizedPaymentHistory =
+                        normalizePaymentHistory(
+
+                            body.paymentHistory,
+
+                            amount
+
+                        );
+
+                }
+                catch (error) {
+
+                    return res.status(400).json({
+
+                        success:
+                            false,
+
+                        message:
+                            error.message
+
+                    });
+
+                }
 
             }
 
@@ -4173,12 +5807,46 @@ app.put(
             // ------------------------------------------------
 
             const {
+
                 _id,
                 __v,
                 createdAt,
                 updatedAt,
+                paymentHistory: ignoredPaymentHistory,
                 ...expenseData
-            } = body;
+
+            } =
+                body;
+
+
+            const updateData = {
+
+                ...expenseData,
+
+                id,
+
+                type:
+                    "expense",
+
+                profileId,
+
+                amount,
+
+                date:
+                    expenseDate
+
+            };
+
+
+            if (
+                normalizedPaymentHistory !==
+                null
+            ) {
+
+                updateData.paymentHistory =
+                    normalizedPaymentHistory;
+
+            }
 
 
             // ------------------------------------------------
@@ -4188,54 +5856,65 @@ app.put(
             const expense =
                 await ExpenseInvoice
                     .findOneAndUpdate(
+
                         {
                             id
                         },
 
                         {
-                            $set: {
-                                ...expenseData,
 
-                                id,
+                            $set:
+                                updateData
 
-                                type:
-                                    "expense",
-
-                                profileId,
-
-                                amount,
-
-                                date:
-                                    new Date(
-                                        body.date
-                                    )
-                            }
                         },
 
                         {
-                            new: true,
-                            runValidators: true
+
+                            new:
+                                true,
+
+                            runValidators:
+                                true
+
                         }
+
                     );
 
 
-            if (!expense) {
+            if (
+                !expense
+            ) {
 
                 return res.status(404).json({
-                    success: false,
+
+                    success:
+                        false,
+
                     message:
                         "Expense invoice not found."
+
                 });
 
             }
 
 
+            const formattedExpense =
+                formatExpenseWithBalance(
+                    expense
+                );
+
+
             res.status(200).json({
-                success: true,
+
+                success:
+                    true,
+
                 message:
                     "Expense invoice updated successfully.",
+
                 expense:
-                    expense.toObject()
+                    formattedExpense
+
             });
 
         }
@@ -4246,10 +5925,15 @@ app.put(
                 error
             );
 
+
             res.status(500).json({
-                success: false,
+
+                success:
+                    false,
+
                 message:
                     "Failed to update expense invoice."
+
             });
 
         }
@@ -4275,12 +5959,18 @@ app.delete(
                 );
 
 
-            if (!id) {
+            if (
+                !id
+            ) {
 
                 return res.status(400).json({
-                    success: false,
+
+                    success:
+                        false,
+
                     message:
                         "Expense ID is required."
+
                 });
 
             }
@@ -4288,25 +5978,37 @@ app.delete(
 
             const deleted =
                 await ExpenseInvoice.findOneAndDelete({
+
                     id
+
                 });
 
 
-            if (!deleted) {
+            if (
+                !deleted
+            ) {
 
                 return res.status(404).json({
-                    success: false,
+
+                    success:
+                        false,
+
                     message:
                         "Expense invoice not found."
+
                 });
 
             }
 
 
             res.status(200).json({
-                success: true,
+
+                success:
+                    true,
+
                 message:
                     "Expense invoice deleted successfully."
+
             });
 
         }
@@ -4317,10 +6019,15 @@ app.delete(
                 error
             );
 
+
             res.status(500).json({
-                success: false,
+
+                success:
+                    false,
+
                 message:
                     "Failed to delete expense invoice."
+
             });
 
         }
@@ -4350,15 +6057,21 @@ app.get(
                 await ExpenseProfile
                     .find()
                     .sort({
-                        profileType: 1,
-                        name: 1
+
+                        profileType:
+                            1,
+
+                        name:
+                            1
+
                     })
                     .lean();
 
 
             res.status(200).json({
 
-                success: true,
+                success:
+                    true,
 
                 profiles
 
@@ -4375,7 +6088,8 @@ app.get(
 
             res.status(500).json({
 
-                success: false,
+                success:
+                    false,
 
                 message:
                     "Failed to fetch expense profiles."
@@ -4390,11 +6104,7 @@ app.get(
 
 // ============================================================
 // GET ONE EXPENSE PROFILE
-// ============================================================
-
-// ============================================================
-// GET ONE EXPENSE PROFILE
-// WITH LINKED EXPENSE HISTORY + CALCULATIONS
+// WITH EXPENSE HISTORY + PAYMENT HISTORY + BALANCES
 // ============================================================
 
 app.get(
@@ -4404,17 +6114,20 @@ app.get(
 
         try {
 
-            const profile =
-                await ExpenseProfile.findById(
+            const result =
+                await calculateExpenseProfileSummary(
                     req.params.id
-                ).lean();
+                );
 
 
-            if (!profile) {
+            if (
+                !result
+            ) {
 
                 return res.status(404).json({
 
-                    success: false,
+                    success:
+                        false,
 
                     message:
                         "Expense profile not found."
@@ -4424,88 +6137,22 @@ app.get(
             }
 
 
-            // ------------------------------------------------
-            // GET ALL EXPENSE INVOICES LINKED TO THIS PROFILE
-            // ------------------------------------------------
-
-            const expenses =
-                await ExpenseInvoice
-                    .find({
-                        profileId: profile._id
-                    })
-                    .sort({
-                        date: -1,
-                        _id: -1
-                    })
-                    .lean();
-
-
-            // ------------------------------------------------
-            // CALCULATIONS
-            // ------------------------------------------------
-
-            const totalExpenses =
-                expenses.reduce(
-                    (total, expense) => {
-
-                        return total +
-                            (Number(
-                                expense.amount
-                            ) || 0);
-
-                    },
-                    0
-                );
-
-
-            const expenseCount =
-                expenses.length;
-
-
-            // ------------------------------------------------
-            // CURRENT TOTAL OWED
-            //
-            // Payments are NOT included yet.
-            // This is simply:
-            //
-            // Opening Balance + Expenses
-            // ------------------------------------------------
-
-            const totalOwed =
-                (
-                    Number(
-                        profile.openingBalance
-                    ) || 0
-                ) +
-                totalExpenses;
-
-
-            // ------------------------------------------------
-            // RESPONSE
-            // ------------------------------------------------
-
             res.status(200).json({
 
-                success: true,
+                success:
+                    true,
 
-                profile,
+                profile:
+                    result.profile,
 
-                summary: {
+                summary:
+                    result.summary,
 
-                    openingBalance:
-                        Number(
-                            profile.openingBalance
-                        ) || 0,
+                expenses:
+                    result.expenses,
 
-                    totalExpenses,
-
-                    expenseCount,
-
-                    totalOwed
-
-                },
-
-                expenses
+                payments:
+                    result.payments
 
             });
 
@@ -4520,7 +6167,8 @@ app.get(
 
             res.status(500).json({
 
-                success: false,
+                success:
+                    false,
 
                 message:
                     "Failed to fetch expense profile."
@@ -4560,10 +6208,6 @@ app.post(
                 ).trim();
 
 
-            // ------------------------------------------------
-            // PROFILE TYPE
-            // ------------------------------------------------
-
             if (
                 ![
                     "vendor",
@@ -4573,7 +6217,8 @@ app.post(
 
                 return res.status(400).json({
 
-                    success: false,
+                    success:
+                        false,
 
                     message:
                         "Profile type must be vendor or worker."
@@ -4583,15 +6228,14 @@ app.post(
             }
 
 
-            // ------------------------------------------------
-            // NAME
-            // ------------------------------------------------
-
-            if (!name) {
+            if (
+                !name
+            ) {
 
                 return res.status(400).json({
 
-                    success: false,
+                    success:
+                        false,
 
                     message:
                         "Profile name is required."
@@ -4600,10 +6244,6 @@ app.post(
 
             }
 
-
-            // ------------------------------------------------
-            // NUMBERS
-            // ------------------------------------------------
 
             const salaryAmount =
                 Number(
@@ -4626,7 +6266,8 @@ app.post(
 
                 return res.status(400).json({
 
-                    success: false,
+                    success:
+                        false,
 
                     message:
                         "Invalid salary amount."
@@ -4645,7 +6286,8 @@ app.post(
 
                 return res.status(400).json({
 
-                    success: false,
+                    success:
+                        false,
 
                     message:
                         "Invalid opening balance."
@@ -4654,10 +6296,6 @@ app.post(
 
             }
 
-
-            // ------------------------------------------------
-            // CREATE
-            // ------------------------------------------------
 
             const profile =
                 await ExpenseProfile.create({
@@ -4684,14 +6322,16 @@ app.post(
                         ).trim(),
 
                     role:
-                        profileType === "worker"
+                        profileType ===
+                        "worker"
                             ? String(
                                 body.role || ""
                             ).trim()
                             : "",
 
                     salaryType:
-                        profileType === "worker"
+                        profileType ===
+                        "worker"
                             ? (
                                 body.salaryType ===
                                 "Daily"
@@ -4706,7 +6346,8 @@ app.post(
                             : "",
 
                     salaryAmount:
-                        profileType === "worker"
+                        profileType ===
+                        "worker"
                             ? salaryAmount
                             : 0,
 
@@ -4728,7 +6369,8 @@ app.post(
 
             res.status(201).json({
 
-                success: true,
+                success:
+                    true,
 
                 message:
                     "Expense profile created successfully.",
@@ -4749,7 +6391,8 @@ app.post(
 
             res.status(500).json({
 
-                success: false,
+                success:
+                    false,
 
                 message:
                     "Failed to create expense profile."
@@ -4779,11 +6422,14 @@ app.put(
                 );
 
 
-            if (!profile) {
+            if (
+                !profile
+            ) {
 
                 return res.status(404).json({
 
-                    success: false,
+                    success:
+                        false,
 
                     message:
                         "Expense profile not found."
@@ -4797,12 +6443,9 @@ app.put(
                 req.body || {};
 
 
-            // ------------------------------------------------
-            // PROFILE TYPE
-            // ------------------------------------------------
-
             if (
-                body.profileType !== undefined
+                body.profileType !==
+                undefined
             ) {
 
                 if (
@@ -4816,7 +6459,8 @@ app.put(
 
                     return res.status(400).json({
 
-                        success: false,
+                        success:
+                            false,
 
                         message:
                             "Invalid profile type."
@@ -4832,12 +6476,9 @@ app.put(
             }
 
 
-            // ------------------------------------------------
-            // NAME
-            // ------------------------------------------------
-
             if (
-                body.name !== undefined
+                body.name !==
+                undefined
             ) {
 
                 const name =
@@ -4846,11 +6487,14 @@ app.put(
                     ).trim();
 
 
-                if (!name) {
+                if (
+                    !name
+                ) {
 
                     return res.status(400).json({
 
-                        success: false,
+                        success:
+                            false,
 
                         message:
                             "Profile name is required."
@@ -4866,12 +6510,9 @@ app.put(
             }
 
 
-            // ------------------------------------------------
-            // BASIC INFORMATION
-            // ------------------------------------------------
-
             if (
-                body.phone !== undefined
+                body.phone !==
+                undefined
             ) {
 
                 profile.phone =
@@ -4883,7 +6524,8 @@ app.put(
 
 
             if (
-                body.email !== undefined
+                body.email !==
+                undefined
             ) {
 
                 profile.email =
@@ -4897,7 +6539,8 @@ app.put(
 
 
             if (
-                body.address !== undefined
+                body.address !==
+                undefined
             ) {
 
                 profile.address =
@@ -4909,7 +6552,8 @@ app.put(
 
 
             if (
-                body.role !== undefined
+                body.role !==
+                undefined
             ) {
 
                 profile.role =
@@ -4920,12 +6564,9 @@ app.put(
             }
 
 
-            // ------------------------------------------------
-            // SALARY
-            // ------------------------------------------------
-
             if (
-                body.salaryType !== undefined
+                body.salaryType !==
+                undefined
             ) {
 
                 if (
@@ -4940,7 +6581,8 @@ app.put(
 
                     return res.status(400).json({
 
-                        success: false,
+                        success:
+                            false,
 
                         message:
                             "Invalid salary type."
@@ -4957,7 +6599,8 @@ app.put(
 
 
             if (
-                body.salaryAmount !== undefined
+                body.salaryAmount !==
+                undefined
             ) {
 
                 const salaryAmount =
@@ -4975,7 +6618,8 @@ app.put(
 
                     return res.status(400).json({
 
-                        success: false,
+                        success:
+                            false,
 
                         message:
                             "Invalid salary amount."
@@ -4991,12 +6635,9 @@ app.put(
             }
 
 
-            // ------------------------------------------------
-            // OPENING BALANCE
-            // ------------------------------------------------
-
             if (
-                body.openingBalance !== undefined
+                body.openingBalance !==
+                undefined
             ) {
 
                 const openingBalance =
@@ -5014,7 +6655,8 @@ app.put(
 
                     return res.status(400).json({
 
-                        success: false,
+                        success:
+                            false,
 
                         message:
                             "Invalid opening balance."
@@ -5030,12 +6672,9 @@ app.put(
             }
 
 
-            // ------------------------------------------------
-            // STATUS
-            // ------------------------------------------------
-
             if (
-                body.status !== undefined
+                body.status !==
+                undefined
             ) {
 
                 profile.status =
@@ -5047,12 +6686,9 @@ app.put(
             }
 
 
-            // ------------------------------------------------
-            // NOTES
-            // ------------------------------------------------
-
             if (
-                body.notes !== undefined
+                body.notes !==
+                undefined
             ) {
 
                 profile.notes =
@@ -5063,18 +6699,19 @@ app.put(
             }
 
 
-            // ------------------------------------------------
-            // VENDOR NORMALIZATION
-            // ------------------------------------------------
-
             if (
                 profile.profileType ===
                 "vendor"
             ) {
 
-                profile.role = "";
-                profile.salaryType = "";
-                profile.salaryAmount = 0;
+                profile.role =
+                    "";
+
+                profile.salaryType =
+                    "";
+
+                profile.salaryAmount =
+                    0;
 
             }
 
@@ -5084,7 +6721,8 @@ app.put(
 
             res.status(200).json({
 
-                success: true,
+                success:
+                    true,
 
                 message:
                     "Expense profile updated successfully.",
@@ -5105,7 +6743,8 @@ app.put(
 
             res.status(500).json({
 
-                success: false,
+                success:
+                    false,
 
                 message:
                     "Failed to update expense profile."
@@ -5135,11 +6774,14 @@ app.delete(
                 );
 
 
-            if (!profile) {
+            if (
+                !profile
+            ) {
 
                 return res.status(404).json({
 
-                    success: false,
+                    success:
+                        false,
 
                     message:
                         "Expense profile not found."
@@ -5149,22 +6791,23 @@ app.delete(
             }
 
 
-            // ------------------------------------------------
-            // DO NOT DELETE A PROFILE THAT HAS EXPENSES
-            // ------------------------------------------------
-
             const linkedExpense =
                 await ExpenseInvoice.findOne({
+
                     profileId:
                         profile._id
+
                 });
 
 
-            if (linkedExpense) {
+            if (
+                linkedExpense
+            ) {
 
                 return res.status(400).json({
 
-                    success: false,
+                    success:
+                        false,
 
                     message:
                         "This expense profile cannot be deleted because it has linked expense invoices."
@@ -5181,7 +6824,8 @@ app.delete(
 
             res.status(200).json({
 
-                success: true,
+                success:
+                    true,
 
                 message:
                     "Expense profile deleted successfully."
@@ -5199,10 +6843,1189 @@ app.delete(
 
             res.status(500).json({
 
-                success: false,
+                success:
+                    false,
 
                 message:
                     "Failed to delete expense profile."
+
+            });
+
+        }
+
+    }
+);
+
+
+// ============================================================
+// EXPENSE PAYMENTS
+//
+// COMPATIBILITY ROUTES ONLY
+//
+// These routes now work with:
+//
+// ExpenseInvoice.paymentHistory
+//
+// They DO NOT use PaymentTransaction.
+// ============================================================
+
+
+// ============================================================
+// GET PAYMENTS
+//
+// Optional:
+// /expense-payments
+// /expense-payments?profileId=...
+// ============================================================
+
+app.get(
+    "/expense-payments",
+    authController.protect,
+    async (req, res) => {
+
+        try {
+
+            const profileId =
+                String(
+                    req.query.profileId || ""
+                ).trim();
+
+
+            const filter = {};
+
+
+            if (
+                profileId
+            ) {
+
+                try {
+
+                    filter.profileId =
+                        profileId;
+
+
+                    const profile =
+                        await ExpenseProfile.findById(
+                            profileId
+                        );
+
+
+                    if (
+                        !profile
+                    ) {
+
+                        return res.status(404).json({
+
+                            success:
+                                false,
+
+                            message:
+                                "Expense profile not found."
+
+                        });
+
+                    }
+
+                }
+                catch (error) {
+
+                    return res.status(400).json({
+
+                        success:
+                            false,
+
+                        message:
+                            "Invalid expense profile."
+
+                    });
+
+                }
+
+            }
+
+
+            const expenses =
+                await ExpenseInvoice
+                    .find(filter)
+                    .sort({
+
+                        date:
+                            -1,
+
+                        _id:
+                            -1
+
+                    })
+                    .lean();
+
+
+            const payments = [];
+
+
+            for (
+                const expense
+                of expenses
+            ) {
+
+                const history =
+                    Array.isArray(
+                        expense.paymentHistory
+                    )
+                        ? expense.paymentHistory
+                        : [];
+
+
+                for (
+                    const payment
+                    of history
+                ) {
+
+                    payments.push({
+
+                        id:
+                            payment.id,
+
+                        profileId:
+                            expense.profileId,
+
+                        expenseId:
+                            expense.id,
+
+                        invoiceNo:
+                            expense.invoiceNo,
+
+                        amount:
+                            Number(
+                                payment.amount
+                            ) || 0,
+
+                        date:
+                            payment.date,
+
+                        notes:
+                            payment.notes || ""
+
+                    });
+
+                }
+
+            }
+
+
+            payments.sort(
+                (
+                    a,
+                    b
+                ) => {
+
+                    return (
+                        new Date(b.date).getTime()
+                    ) -
+                    (
+                        new Date(a.date).getTime()
+                    );
+
+                }
+            );
+
+
+            res.status(200).json({
+
+                success:
+                    true,
+
+                payments
+
+            });
+
+        }
+        catch (error) {
+
+            console.error(
+                "GET /expense-payments error:",
+                error
+            );
+
+
+            res.status(500).json({
+
+                success:
+                    false,
+
+                message:
+                    "Failed to fetch expense payments."
+
+            });
+
+        }
+
+    }
+);
+
+
+// ============================================================
+// CREATE PAYMENT
+//
+// A payment MUST be attached to an existing expense invoice.
+// ============================================================
+
+app.post(
+    "/expense-payments",
+    authController.protect,
+    async (req, res) => {
+
+        try {
+
+            const body =
+                req.body || {};
+
+
+            const paymentId =
+                String(
+                    body.id || ""
+                ).trim();
+
+
+            const expenseId =
+                String(
+                    body.expenseId ||
+                    body.invoiceId ||
+                    body.expenseInvoiceId ||
+                    ""
+                ).trim();
+
+
+            // ------------------------------------------------
+            // PAYMENT ID
+            // ------------------------------------------------
+
+            if (
+                !paymentId
+            ) {
+
+                return res.status(400).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Payment ID is required."
+
+                });
+
+            }
+
+
+            // ------------------------------------------------
+            // INVOICE ID
+            // ------------------------------------------------
+
+            if (
+                !expenseId
+            ) {
+
+                return res.status(400).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Expense invoice ID is required."
+
+                });
+
+            }
+
+
+            // ------------------------------------------------
+            // IDEMPOTENCY
+            //
+            // Same payment ID anywhere in the embedded
+            // payment history means the payment already exists.
+            // ------------------------------------------------
+
+            const existingPaymentInvoice =
+                await ExpenseInvoice.findOne({
+
+                    "paymentHistory.id":
+                        paymentId
+
+                });
+
+
+            if (
+                existingPaymentInvoice
+            ) {
+
+                const existingPayment =
+                    (
+                        existingPaymentInvoice.paymentHistory ||
+                        []
+                    ).find(
+                        payment =>
+                            payment.id ===
+                            paymentId
+                    );
+
+
+                return res.status(200).json({
+
+                    success:
+                        true,
+
+                    message:
+                        "Payment already exists.",
+
+                    payment: {
+
+                        id:
+                            existingPayment.id,
+
+                        profileId:
+                            existingPaymentInvoice.profileId,
+
+                        expenseId:
+                            existingPaymentInvoice.id,
+
+                        invoiceNo:
+                            existingPaymentInvoice.invoiceNo,
+
+                        amount:
+                            existingPayment.amount,
+
+                        date:
+                            existingPayment.date,
+
+                        notes:
+                            existingPayment.notes || ""
+
+                    },
+
+                    expense:
+                        formatExpenseWithBalance(
+                            existingPaymentInvoice
+                        )
+
+                });
+
+            }
+
+
+            // ------------------------------------------------
+            // FIND EXPENSE INVOICE
+            // ------------------------------------------------
+
+            const expense =
+                await ExpenseInvoice.findOne({
+
+                    id:
+                        expenseId
+
+                });
+
+
+            if (
+                !expense
+            ) {
+
+                return res.status(404).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Expense invoice not found."
+
+                });
+
+            }
+
+
+            if (
+                !expense.profileId
+            ) {
+
+                return res.status(400).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "This expense invoice is not linked to an expense profile."
+
+                });
+
+            }
+
+
+            // ------------------------------------------------
+            // OPTIONAL PROFILE VALIDATION
+            // ------------------------------------------------
+
+            if (
+                body.profileId !==
+                undefined
+            ) {
+
+                const requestedProfileId =
+                    String(
+                        body.profileId || ""
+                    ).trim();
+
+
+                if (
+                    requestedProfileId !==
+                    String(
+                        expense.profileId
+                    )
+                ) {
+
+                    return res.status(400).json({
+
+                        success:
+                            false,
+
+                        message:
+                            "Payment profile does not match the expense invoice profile."
+
+                    });
+
+                }
+
+            }
+
+
+            // ------------------------------------------------
+            // AMOUNT
+            // ------------------------------------------------
+
+            const amount =
+                Number(
+                    body.amount || 0
+                );
+
+
+            if (
+                !Number.isFinite(amount) ||
+                amount <= 0
+            ) {
+
+                return res.status(400).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Payment amount must be greater than zero."
+
+                });
+
+            }
+
+
+            // ------------------------------------------------
+            // DATE
+            // ------------------------------------------------
+
+            if (
+                !body.date
+            ) {
+
+                return res.status(400).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Payment date is required."
+
+                });
+
+            }
+
+
+            const paymentDate =
+                new Date(
+                    body.date
+                );
+
+
+            if (
+                Number.isNaN(
+                    paymentDate.getTime()
+                )
+            ) {
+
+                return res.status(400).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Invalid payment date."
+
+                });
+
+            }
+
+
+            // ------------------------------------------------
+            // CURRENT INVOICE BALANCE
+            // ------------------------------------------------
+
+            const currentPaid =
+                getExpensePaymentTotal(
+                    expense
+                );
+
+
+            const currentOutstanding =
+                Math.max(
+
+                    Number(
+                        expense.amount
+                    ) -
+                    currentPaid,
+
+                    0
+
+                );
+
+
+            // ------------------------------------------------
+            // PAYMENT CANNOT EXCEED THIS INVOICE
+            // ------------------------------------------------
+
+            if (
+                amount >
+                currentOutstanding +
+                0.000001
+            ) {
+
+                return res.status(400).json({
+
+                    success:
+                        false,
+
+                    message:
+                        `Payment cannot exceed the invoice outstanding balance of PKR ${currentOutstanding.toLocaleString("en-PK")}.`,
+
+                    outstanding:
+                        currentOutstanding
+
+                });
+
+            }
+
+
+            // ------------------------------------------------
+            // ADD EMBEDDED PAYMENT
+            // ------------------------------------------------
+
+            expense.paymentHistory.push({
+
+                id:
+                    paymentId,
+
+                amount,
+
+                date:
+                    paymentDate,
+
+                notes:
+                    String(
+                        body.notes || ""
+                    ).trim()
+
+            });
+
+
+            await expense.save();
+
+
+            const updatedExpense =
+                formatExpenseWithBalance(
+                    expense
+                );
+
+
+            res.status(201).json({
+
+                success:
+                    true,
+
+                message:
+                    "Payment recorded successfully.",
+
+                payment: {
+
+                    id:
+                        paymentId,
+
+                    profileId:
+                        expense.profileId,
+
+                    expenseId:
+                        expense.id,
+
+                    invoiceNo:
+                        expense.invoiceNo,
+
+                    amount,
+
+                    date:
+                        paymentDate,
+
+                    notes:
+                        String(
+                            body.notes || ""
+                        ).trim()
+
+                },
+
+                expense:
+                    updatedExpense,
+
+                outstandingAfterPayment:
+                    updatedExpense.outstanding
+
+            });
+
+        }
+        catch (error) {
+
+            console.error(
+                "POST /expense-payments error:",
+                error
+            );
+
+
+            res.status(500).json({
+
+                success:
+                    false,
+
+                message:
+                    "Failed to record payment."
+
+            });
+
+        }
+
+    }
+);
+
+
+// ============================================================
+// UPDATE PAYMENT
+//
+// Updates the payment inside the existing invoice.
+// ============================================================
+
+app.put(
+    "/expense-payments/:id",
+    authController.protect,
+    async (req, res) => {
+
+        try {
+
+            const paymentId =
+                String(
+                    req.params.id || ""
+                ).trim();
+
+
+            if (
+                !paymentId
+            ) {
+
+                return res.status(400).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Payment ID is required."
+
+                });
+
+            }
+
+
+            const expense =
+                await ExpenseInvoice.findOne({
+
+                    "paymentHistory.id":
+                        paymentId
+
+                });
+
+
+            if (
+                !expense
+            ) {
+
+                return res.status(404).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Payment not found."
+
+                });
+
+            }
+
+
+            const paymentIndex =
+                (
+                    expense.paymentHistory ||
+                    []
+                ).findIndex(
+                    payment =>
+                        payment.id ===
+                        paymentId
+                );
+
+
+            if (
+                paymentIndex ===
+                -1
+            ) {
+
+                return res.status(404).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Payment not found."
+
+                });
+
+            }
+
+
+            const body =
+                req.body || {};
+
+
+            const existingPayment =
+                expense.paymentHistory[
+                    paymentIndex
+                ];
+
+
+            // ------------------------------------------------
+            // AMOUNT
+            // ------------------------------------------------
+
+            const amount =
+                Number(
+                    body.amount !==
+                    undefined
+                        ? body.amount
+                        : existingPayment.amount
+                );
+
+
+            if (
+                !Number.isFinite(amount) ||
+                amount <= 0
+            ) {
+
+                return res.status(400).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Payment amount must be greater than zero."
+
+                });
+
+            }
+
+
+            // ------------------------------------------------
+            // DATE
+            // ------------------------------------------------
+
+            const paymentDate =
+                body.date !==
+                undefined
+                    ? new Date(
+                        body.date
+                    )
+                    : new Date(
+                        existingPayment.date
+                    );
+
+
+            if (
+                Number.isNaN(
+                    paymentDate.getTime()
+                )
+            ) {
+
+                return res.status(400).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Invalid payment date."
+
+                });
+
+            }
+
+
+            // ------------------------------------------------
+            // TOTAL OTHER PAYMENTS
+            // ------------------------------------------------
+
+            const otherPaymentsTotal =
+                (
+                    expense.paymentHistory ||
+                    []
+                ).reduce(
+
+                    (
+                        total,
+                        payment,
+                        index
+                    ) => {
+
+                        if (
+                            index ===
+                            paymentIndex
+                        ) {
+
+                            return total;
+
+                        }
+
+
+                        return total +
+                            (
+                                Number(
+                                    payment.amount
+                                ) || 0
+                            );
+
+                    },
+
+                    0
+
+                );
+
+
+            const availableForEditedPayment =
+                Math.max(
+
+                    Number(
+                        expense.amount
+                    ) -
+                    otherPaymentsTotal,
+
+                    0
+
+                );
+
+
+            if (
+                amount >
+                availableForEditedPayment +
+                0.000001
+            ) {
+
+                return res.status(400).json({
+
+                    success:
+                        false,
+
+                    message:
+                        `Payment cannot exceed the available invoice balance of PKR ${availableForEditedPayment.toLocaleString("en-PK")}.`,
+
+                    outstanding:
+                        availableForEditedPayment
+
+                });
+
+            }
+
+
+            // ------------------------------------------------
+            // UPDATE EMBEDDED PAYMENT
+            // ------------------------------------------------
+
+            existingPayment.amount =
+                amount;
+
+
+            existingPayment.date =
+                paymentDate;
+
+
+            if (
+                body.notes !==
+                undefined
+            ) {
+
+                existingPayment.notes =
+                    String(
+                        body.notes || ""
+                    ).trim();
+
+            }
+
+
+            await expense.save();
+
+
+            const updatedExpense =
+                formatExpenseWithBalance(
+                    expense
+                );
+
+
+            res.status(200).json({
+
+                success:
+                    true,
+
+                message:
+                    "Payment updated successfully.",
+
+                payment: {
+
+                    id:
+                        existingPayment.id,
+
+                    profileId:
+                        expense.profileId,
+
+                    expenseId:
+                        expense.id,
+
+                    invoiceNo:
+                        expense.invoiceNo,
+
+                    amount:
+                        existingPayment.amount,
+
+                    date:
+                        existingPayment.date,
+
+                    notes:
+                        existingPayment.notes || ""
+
+                },
+
+                expense:
+                    updatedExpense,
+
+                outstandingAfterPayment:
+                    updatedExpense.outstanding
+
+            });
+
+        }
+        catch (error) {
+
+            console.error(
+                "PUT /expense-payments/:id error:",
+                error
+            );
+
+
+            res.status(500).json({
+
+                success:
+                    false,
+
+                message:
+                    "Failed to update payment."
+
+            });
+
+        }
+
+    }
+);
+
+
+// ============================================================
+// DELETE PAYMENT
+//
+// Removes the payment from the existing expense invoice.
+// ============================================================
+
+app.delete(
+    "/expense-payments/:id",
+    authController.protect,
+    async (req, res) => {
+
+        try {
+
+            const paymentId =
+                String(
+                    req.params.id || ""
+                ).trim();
+
+
+            if (
+                !paymentId
+            ) {
+
+                return res.status(400).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Payment ID is required."
+
+                });
+
+            }
+
+
+            const expense =
+                await ExpenseInvoice.findOne({
+
+                    "paymentHistory.id":
+                        paymentId
+
+                });
+
+
+            if (
+                !expense
+            ) {
+
+                return res.status(404).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Payment not found."
+
+                });
+
+            }
+
+
+            const paymentIndex =
+                (
+                    expense.paymentHistory ||
+                    []
+                ).findIndex(
+                    payment =>
+                        payment.id ===
+                        paymentId
+                );
+
+
+            if (
+                paymentIndex ===
+                -1
+            ) {
+
+                return res.status(404).json({
+
+                    success:
+                        false,
+
+                    message:
+                        "Payment not found."
+
+                });
+
+            }
+
+
+            const deletedPayment =
+                expense.paymentHistory[
+                    paymentIndex
+                ];
+
+
+            expense.paymentHistory.splice(
+                paymentIndex,
+                1
+            );
+
+
+            await expense.save();
+
+
+            const updatedExpense =
+                formatExpenseWithBalance(
+                    expense
+                );
+
+
+            res.status(200).json({
+
+                success:
+                    true,
+
+                message:
+                    "Payment deleted successfully.",
+
+                payment: {
+
+                    id:
+                        deletedPayment.id,
+
+                    profileId:
+                        expense.profileId,
+
+                    expenseId:
+                        expense.id,
+
+                    invoiceNo:
+                        expense.invoiceNo,
+
+                    amount:
+                        deletedPayment.amount,
+
+                    date:
+                        deletedPayment.date,
+
+                    notes:
+                        deletedPayment.notes || ""
+
+                },
+
+                expense:
+                    updatedExpense,
+
+                outstandingAfterPayment:
+                    updatedExpense.outstanding
+
+            });
+
+        }
+        catch (error) {
+
+            console.error(
+                "DELETE /expense-payments/:id error:",
+                error
+            );
+
+
+            res.status(500).json({
+
+                success:
+                    false,
+
+                message:
+                    "Failed to delete payment."
 
             });
 
@@ -5218,9 +8041,22 @@ app.delete(
 //     })
 // })
 
-   if (require.main === module) {
-    app.listen(port, () => {
-        console.log(`Server running on port ${port}`);
-    });
+
+if (require.main === module) {
+
+    app.listen(
+        port,
+        () => {
+
+            console.log(
+                `Server running on port ${port}`
+            );
+
+        }
+    );
+
 }
-    module.exports=app
+
+
+module.exports =
+    app;
