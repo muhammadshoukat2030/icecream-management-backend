@@ -92,6 +92,9 @@ const dbProduct = require('./productsSchema');
 const dbSalesman = require('./salesmanSchema');
 const dbSuppliers = require('./suppliersSchema');
 const dbInvoice = require('./invoiceSchema');
+const dbAdmin = require('./adminSchema');
+
+const CompanySettings = require("./companySettingsSchema");
 
 const authController = require('./authController');
 const ExpenseInvoice = require("./expenseModel");
@@ -123,153 +126,85 @@ const ExpenseProfile = require("./ExpenseProfile");
 // There is NO separate payment collection here.
 // ============================================================
 
-
-function normalizePaymentHistory(
-    paymentHistory,
-    expenseAmount
-) {
+    
+function normalizePaymentHistory(paymentHistory) {
 
     if (paymentHistory === undefined) {
         return null;
     }
 
-
     if (!Array.isArray(paymentHistory)) {
-
         throw new Error(
             "Payment history must be an array."
         );
-
     }
 
-
     const normalizedPayments = [];
-
     const usedIds = new Set();
 
-    let totalPaid = 0;
-
-
-    for (
-        const payment
-        of paymentHistory
-    ) {
+    for (const payment of paymentHistory) {
 
         if (
             !payment ||
             typeof payment !== "object"
         ) {
-
             throw new Error(
                 "Invalid payment history entry."
             );
-
         }
 
-
         const paymentId =
-            String(
-                payment.id || ""
-            ).trim();
-
+            String(payment.id || "").trim();
 
         if (!paymentId) {
-
             throw new Error(
                 "Every payment must have an ID."
             );
-
         }
 
-
-        if (
-            usedIds.has(paymentId)
-        ) {
-
+        if (usedIds.has(paymentId)) {
             throw new Error(
                 `Duplicate payment ID "${paymentId}" found in payment history.`
             );
-
         }
-
 
         usedIds.add(paymentId);
 
-
-        const amount =
-            Number(
-                payment.amount
-            );
-
+        const amount = Number(payment.amount);
 
         if (
             !Number.isFinite(amount) ||
             amount <= 0
         ) {
-
             throw new Error(
                 "Payment amount must be greater than zero."
             );
-
         }
 
+        const paymentDate = new Date(payment.date);
 
-        const paymentDate =
-            new Date(
-                payment.date
-            );
-
-
-        if (
-            Number.isNaN(
-                paymentDate.getTime()
-            )
-        ) {
-
+        if (Number.isNaN(paymentDate.getTime())) {
             throw new Error(
                 "Invalid payment date."
             );
-
         }
-
-
-        totalPaid += amount;
-
 
         normalizedPayments.push({
 
-            id:
-                paymentId,
+            id: paymentId,
 
             amount,
 
-            date:
-                paymentDate,
+            date: paymentDate,
 
-            notes:
-                String(
-                    payment.notes || ""
-                ).trim()
+            notes: String(
+                payment.notes || ""
+            ).trim()
 
         });
-
     }
-
-
-    if (
-        totalPaid >
-        Number(expenseAmount) + 0.000001
-    ) {
-
-        throw new Error(
-            `Total payments cannot exceed the expense invoice amount of PKR ${Number(expenseAmount).toLocaleString("en-PK")}.`
-        );
-
-    }
-
 
     return normalizedPayments;
-
 }
 
 
@@ -494,13 +429,8 @@ async function calculateExpenseProfileSummary(
         totalExpenses;
 
 
-    const outstanding =
-        Math.max(
-            totalOwed -
-            totalPaid,
-            0
-        );
-
+ const outstanding =
+    totalOwed - totalPaid;
 
     return {
 
@@ -510,24 +440,24 @@ async function calculateExpenseProfileSummary(
 
         payments,
 
-        summary: {
+       summary: {
 
-            openingBalance,
+    openingBalance,
 
-            totalExpenses,
+    totalExpenses,
 
-            totalPaid,
+    totalPaid,
 
-            totalOwed,
+    totalOwed,
 
-            outstanding,
+    outstanding,
 
-            expenseCount:
-                expenses.length,
+    expenseCount:
+        expenses.length,
 
-            paymentCount
+    paymentCount
 
-        }
+}
 
     };
 
@@ -551,6 +481,453 @@ app.get("/", (req, res) => {
 app.post(
     '/login',
     authController.login
+);
+
+
+// ============================================================
+// CREATE EMPLOYEE
+// ADMIN ONLY
+// ============================================================
+
+app.post(
+    "/employees",
+    authController.protect,
+    async (req, res) => {
+
+        try {
+
+            const body = req.body || {};
+
+            const name =
+                String(body.name || "").trim();
+
+            const email =
+                String(body.email || "")
+                    .trim()
+                    .toLowerCase();
+
+            const password =
+                String(body.password || "");
+
+            const permissions =
+                body.permissions === undefined
+                    ? []
+                    : body.permissions;
+
+
+            // ----------------------------------------
+            // VALIDATE REQUIRED FIELDS
+            // ----------------------------------------
+
+            if (!name || !email || !password) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Name, email and password are required."
+                });
+            }
+
+
+            if (name.length < 6 || name.length > 40) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Name must contain between 6 and 40 characters."
+                });
+            }
+
+
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Please provide a valid email address."
+                });
+            }
+
+
+            if (password.length < 8) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Password must contain at least 8 characters."
+                });
+            }
+
+
+            if (!Array.isArray(permissions)) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Permissions must be an array."
+                });
+            }
+
+
+            // ----------------------------------------
+            // CHECK EXISTING EMAIL
+            // ----------------------------------------
+
+            const existingUser =
+                await dbAdmin.findOne({ email })
+                    .select("_id");
+
+            if (existingUser) {
+                return res.status(409).json({
+                    success: false,
+                    message: "An account with this email already exists."
+                });
+            }
+
+
+            // ----------------------------------------
+            // CREATE EMPLOYEE
+            // ----------------------------------------
+
+            const employee = await dbAdmin.create({
+
+                name,
+
+                email,
+
+                password,
+
+                role: "employee",
+
+                permissions
+
+            });
+
+
+            // ----------------------------------------
+            // SAFE RESPONSE
+            // ----------------------------------------
+
+            return res.status(201).json({
+
+                success: true,
+
+                message: "Employee account created successfully.",
+
+                employee: {
+                    _id: employee._id,
+                    name: employee.name,
+                    email: employee.email,
+                    role: employee.role,
+                    permissions: employee.permissions
+                }
+
+            });
+
+        }
+        catch (error) {
+
+            console.error(
+                "Create Employee Error:",
+                error
+            );
+
+            if (error.code === 11000) {
+                return res.status(409).json({
+                    success: false,
+                    message: "An account with this email already exists."
+                });
+            }
+
+            if (error.name === "ValidationError") {
+                return res.status(400).json({
+                    success: false,
+                    message: error.message
+                });
+            }
+
+            return res.status(500).json({
+                success: false,
+                message: "Failed to create employee account."
+            });
+
+        }
+
+    }
+);
+
+
+// ============================================================
+// GET ALL EMPLOYEES
+// ADMIN ONLY
+// ============================================================
+
+app.get(
+    "/employees",
+    authController.protect,
+    async (req, res) => {
+
+        try {
+
+            const employees =
+                await dbAdmin
+                    .find({
+                        role: "employee"
+                    })
+                    .select(
+                        "_id name email role permissions"
+                    )
+                    .sort({
+                        name: 1
+                    })
+                    .lean();
+
+            return res.status(200).json({
+
+                success: true,
+
+                count: employees.length,
+
+                employees
+
+            });
+
+        }
+        catch (error) {
+
+            console.error(
+                "Get Employees Error:",
+                error
+            );
+
+            return res.status(500).json({
+
+                success: false,
+
+                message: "Failed to fetch employees."
+
+            });
+
+        }
+
+    }
+);
+
+
+// ============================================================
+// GET SINGLE EMPLOYEE
+// ADMIN ONLY
+// ============================================================
+
+app.get(
+    "/employees/:id",
+    authController.protect,
+    async (req, res) => {
+
+        try {
+
+            const employee =
+                await dbAdmin
+                    .findOne({
+                        _id: req.params.id,
+                        role: "employee"
+                    })
+                    .select(
+                        "_id name email role permissions"
+                    )
+                    .lean();
+
+            if (!employee) {
+                return res.status(404).json({
+                    success: false,
+                    message: "Employee not found."
+                });
+            }
+
+            return res.status(200).json({
+                success: true,
+                employee
+            });
+
+        }
+        catch (error) {
+
+            console.error(
+                "Get Single Employee Error:",
+                error
+            );
+
+            if (error.name === "CastError") {
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid employee ID."
+                });
+            }
+
+            return res.status(500).json({
+                success: false,
+                message: "Failed to fetch employee."
+            });
+
+        }
+
+    }
+);
+
+
+// ============================================================
+// UPDATE EMPLOYEE PERMISSIONS
+// ADMIN ONLY
+// ============================================================
+
+app.patch(
+    "/employees/:id/permissions",
+    authController.protect,
+    async (req, res) => {
+
+        try {
+
+            const { permissions } = req.body || {};
+
+            // ----------------------------------------
+            // VALIDATE PERMISSIONS ARRAY
+            // ----------------------------------------
+
+            if (!Array.isArray(permissions)) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Permissions must be an array."
+                });
+            }
+
+            // ----------------------------------------
+            // ALLOWED PERMISSIONS
+            // Must match adminSchema.js
+            // ----------------------------------------
+
+            const allowedPermissions = [
+                "dashboard:read",
+
+                "categories:read",
+                "categories:create",
+                "categories:update",
+                "categories:delete",
+
+                "products:read",
+                "products:create",
+                "products:update",
+                "products:delete",
+
+                "salesmen:read",
+                "salesmen:create",
+                "salesmen:update",
+                "salesmen:delete",
+
+                "suppliers:read",
+                "suppliers:create",
+                "suppliers:update",
+                "suppliers:delete",
+
+                "invoices:read",
+                "invoices:create",
+                "invoices:update",
+
+                "expenses:read",
+                "expenses:create",
+                "expenses:update",
+                "expenses:delete",
+
+                "expenseProfiles:read",
+                "expenseProfiles:create",
+                "expenseProfiles:update",
+                "expenseProfiles:delete",
+
+                "expensePayments:read",
+                "expensePayments:create",
+                "expensePayments:update",
+                "expensePayments:delete"
+            ];
+
+            // ----------------------------------------
+            // REJECT UNKNOWN PERMISSIONS
+            // ----------------------------------------
+
+            const invalidPermissions =
+                permissions.filter(permission =>
+                    typeof permission !== "string" ||
+                    !allowedPermissions.includes(permission)
+                );
+
+            if (invalidPermissions.length > 0) {
+                return res.status(400).json({
+                    success: false,
+                    message: "One or more permissions are invalid.",
+                    invalidPermissions
+                });
+            }
+
+            // Remove duplicate permissions.
+            const uniquePermissions = [
+                ...new Set(permissions)
+            ];
+
+            // ----------------------------------------
+            // UPDATE EMPLOYEE
+            // ----------------------------------------
+
+            const employee =
+                await dbAdmin.findOneAndUpdate(
+
+                    {
+                        _id: req.params.id,
+                        role: "employee"
+                    },
+
+                    {
+                        $set: {
+                            permissions: uniquePermissions
+                        }
+                    },
+
+                    {
+                        new: true,
+                        runValidators: true
+                    }
+
+                ).select(
+                    "_id name email role permissions"
+                );
+
+            if (!employee) {
+                return res.status(404).json({
+                    success: false,
+                    message: "Employee not found."
+                });
+            }
+
+            return res.status(200).json({
+
+                success: true,
+
+                message: "Employee permissions updated successfully.",
+
+                employee
+
+            });
+
+        }
+        catch (error) {
+
+            console.error(
+                "Update Employee Permissions Error:",
+                error
+            );
+
+            if (error.name === "CastError") {
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid employee ID."
+                });
+            }
+
+            return res.status(500).json({
+                success: false,
+                message: "Failed to update employee permissions."
+            });
+
+        }
+
+    }
 );
 
 
@@ -4957,6 +5334,430 @@ app.get(
 );
 
 
+
+app.patch(
+    '/getMe',
+    authController.protect,
+    authController.UpdateMe
+);
+
+
+// ==========================================
+// CHANGE CURRENT USER PASSWORD
+// ==========================================
+
+app.patch(
+    "/change-password",
+    authController.protect,
+    authController.UpdatePassword
+);
+
+// ============================================================
+// GET COMPANY AND BILL SETTINGS
+// ALL AUTHENTICATED USERS
+// ============================================================
+
+app.get(
+    "/company-settings",
+    authController.protect,
+    async (req, res) => {
+
+        try {
+
+            // ----------------------------------------
+            // GET EXISTING SETTINGS
+            // ----------------------------------------
+
+            let settings =
+                await CompanySettings.findOne({
+                    key: "default"
+                });
+
+
+            // ----------------------------------------
+            // CREATE DEFAULT SETTINGS IF MISSING
+            // ----------------------------------------
+
+            if (!settings) {
+
+                try {
+
+                    settings =
+                        await CompanySettings.create({
+                            key: "default"
+                        });
+
+                }
+                catch (createError) {
+
+                    // Handle simultaneous first requests.
+                    if (createError.code === 11000) {
+
+                        settings =
+                            await CompanySettings.findOne({
+                                key: "default"
+                            });
+
+                    } else {
+
+                        throw createError;
+
+                    }
+
+                }
+
+            }
+
+
+            if (!settings) {
+
+                throw new Error(
+                    "Unable to initialize company settings."
+                );
+
+            }
+
+
+            // ----------------------------------------
+            // RESPONSE
+            // ----------------------------------------
+
+            return res.status(200).json({
+
+                success: true,
+
+                settings:
+                    settings.toObject()
+
+            });
+
+        }
+        catch (error) {
+
+            console.error(
+                "GET Company Settings Error:",
+                error
+            );
+
+            return res.status(500).json({
+
+                success: false,
+
+                message:
+                    "Failed to retrieve company settings."
+
+            });
+
+        }
+
+    }
+);
+
+
+// ============================================================
+// UPDATE COMPANY AND BILL SETTINGS
+// ADMIN ONLY
+// ============================================================
+
+app.put(
+    "/company-settings",
+    authController.protect,
+    async (req, res) => {
+        try {
+            const body = req.body || {};
+
+            // Only these two settings sections can be updated.
+            const allowedSections = ["company", "billTemplates"];
+
+            const unknownSections = Object.keys(body).filter(
+                key => !allowedSections.includes(key)
+            );
+
+            if (unknownSections.length > 0) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid settings section supplied."
+                });
+            }
+
+            if (
+                !body.company &&
+                !body.billTemplates
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    message: "No settings were supplied."
+                });
+            }
+
+            const settings = await CompanySettings.findOne({
+                key: "default"
+            });
+
+            if (!settings) {
+                return res.status(404).json({
+                    success: false,
+                    message: "Company settings have not been initialized."
+                });
+            }
+
+            const currentSettings = settings.toObject();
+
+            // --------------------------------------------------
+            // VALIDATE AND MERGE SETTINGS
+            // --------------------------------------------------
+
+            function mergeAllowedValues(current, incoming, path) {
+
+                if (Array.isArray(current)) {
+
+                    if (!Array.isArray(incoming)) {
+                        throw new Error(`${path} must be an array.`);
+                    }
+
+                    if (incoming.length > 100) {
+                        throw new Error(`${path} contains too many entries.`);
+                    }
+
+                    if (current.length === 0) {
+
+                        if (
+                            incoming.length === 0 ||
+                            incoming.every(value => typeof value === "string")
+                        ) {
+                            return [...incoming];
+                        }
+
+                        throw new Error(
+                            `${path} contains an unsupported array structure.`
+                        );
+                    }
+
+                    const firstItem = current[0];
+
+                    // Arrays of strings
+                    if (typeof firstItem === "string") {
+
+                        if (
+                            !incoming.every(
+                                value =>
+                                    typeof value === "string" &&
+                                    value.length <= 5000
+                            )
+                        ) {
+                            throw new Error(
+                                `${path} must contain valid text values.`
+                            );
+                        }
+
+                        return [...incoming];
+                    }
+
+                    // Arrays of configurable objects
+                    if (
+                        firstItem &&
+                        typeof firstItem === "object" &&
+                        !Array.isArray(firstItem)
+                    ) {
+
+                        return incoming.map((item, index) => {
+
+                            if (
+                                !item ||
+                                typeof item !== "object" ||
+                                Array.isArray(item)
+                            ) {
+                                throw new Error(
+                                    `${path}[${index}] must be an object.`
+                                );
+                            }
+
+                            let reference = current[index] || firstItem;
+
+                            // Match existing entries by key when available.
+                            if (item.key !== undefined) {
+                                const matchingItem = current.find(
+                                    existing =>
+                                        existing &&
+                                        existing.key === item.key
+                                );
+
+                                if (matchingItem) {
+                                    reference = matchingItem;
+                                }
+                            }
+
+                            return mergeAllowedValues(
+                                reference,
+                                item,
+                                `${path}[${index}]`
+                            );
+                        });
+                    }
+
+                    throw new Error(
+                        `${path} has an unsupported array structure.`
+                    );
+                }
+
+                // Nested objects
+                if (
+                    current &&
+                    typeof current === "object"
+                ) {
+
+                    if (
+                        !incoming ||
+                        typeof incoming !== "object" ||
+                        Array.isArray(incoming)
+                    ) {
+                        throw new Error(`${path} must be an object.`);
+                    }
+
+                    const result = { ...current };
+
+                    for (const [key, value] of Object.entries(incoming)) {
+
+                        if (
+                            !Object.prototype.hasOwnProperty.call(
+                                current,
+                                key
+                            )
+                        ) {
+                            throw new Error(
+                                `Unknown settings field: ${path}.${key}`
+                            );
+                        }
+
+                        result[key] = mergeAllowedValues(
+                            current[key],
+                            value,
+                            `${path}.${key}`
+                        );
+                    }
+
+                    return result;
+                }
+
+                // Text values
+                if (typeof current === "string") {
+
+                    if (
+                        typeof incoming !== "string" ||
+                        incoming.length > 5000
+                    ) {
+                        throw new Error(
+                            `${path} must be valid text.`
+                        );
+                    }
+
+                    return incoming;
+                }
+
+                // Boolean values
+                if (typeof current === "boolean") {
+
+                    if (typeof incoming !== "boolean") {
+                        throw new Error(
+                            `${path} must be true or false.`
+                        );
+                    }
+
+                    return incoming;
+                }
+
+                // Numeric values
+                if (typeof current === "number") {
+
+                    if (
+                        typeof incoming !== "number" ||
+                        !Number.isFinite(incoming)
+                    ) {
+                        throw new Error(
+                            `${path} must be a valid number.`
+                        );
+                    }
+
+                    return incoming;
+                }
+
+                // Null values
+                if (current === null && incoming === null) {
+                    return null;
+                }
+
+                throw new Error(
+                    `${path} contains an unsupported value.`
+                );
+            }
+
+            // --------------------------------------------------
+            // PREPARE UPDATED SETTINGS
+            // --------------------------------------------------
+
+            let updatedCompany = currentSettings.company;
+            let updatedTemplates = currentSettings.billTemplates;
+
+            try {
+
+                if (body.company !== undefined) {
+                    updatedCompany = mergeAllowedValues(
+                        currentSettings.company,
+                        body.company,
+                        "company"
+                    );
+                }
+
+                if (body.billTemplates !== undefined) {
+                    updatedTemplates = mergeAllowedValues(
+                        currentSettings.billTemplates,
+                        body.billTemplates,
+                        "billTemplates"
+                    );
+                }
+
+            } catch (validationError) {
+
+                return res.status(400).json({
+                    success: false,
+                    message: validationError.message
+                });
+            }
+
+            // --------------------------------------------------
+            // SAVE TO MONGODB
+            // --------------------------------------------------
+
+            settings.company = updatedCompany;
+
+            settings.billTemplates = updatedTemplates;
+
+            // billTemplates uses Mixed, so explicitly mark it modified.
+            settings.markModified("billTemplates");
+
+            await settings.save();
+
+            return res.status(200).json({
+                success: true,
+                message: "Company and bill settings saved successfully.",
+                settings: settings.toObject()
+            });
+
+        } catch (error) {
+
+            console.error(
+                "UPDATE Company Settings Error:",
+                error
+            );
+
+            return res.status(500).json({
+                success: false,
+                message: "Failed to save company settings."
+            });
+        }
+    }
+);
+
 // ============================================================
 // GET ALL EXPENSES
 // ============================================================
@@ -5260,13 +6061,9 @@ app.post(
             try {
 
                 normalizedPaymentHistory =
-                    normalizePaymentHistory(
-
-                        body.paymentHistory,
-
-                        amount
-
-                    );
+    normalizePaymentHistory(
+        body.paymentHistory
+    );
 
             }
             catch (error) {
@@ -5775,14 +6572,10 @@ app.put(
 
                 try {
 
-                    normalizedPaymentHistory =
-                        normalizePaymentHistory(
-
-                            body.paymentHistory,
-
-                            amount
-
-                        );
+                  normalizedPaymentHistory =
+    normalizePaymentHistory(
+        body.paymentHistory
+    );
 
                 }
                 catch (error) {
@@ -7371,52 +8164,9 @@ app.post(
 
             // ------------------------------------------------
             // CURRENT INVOICE BALANCE
-            // ------------------------------------------------
+            // ---------------------------------
 
-            const currentPaid =
-                getExpensePaymentTotal(
-                    expense
-                );
-
-
-            const currentOutstanding =
-                Math.max(
-
-                    Number(
-                        expense.amount
-                    ) -
-                    currentPaid,
-
-                    0
-
-                );
-
-
-            // ------------------------------------------------
-            // PAYMENT CANNOT EXCEED THIS INVOICE
-            // ------------------------------------------------
-
-            if (
-                amount >
-                currentOutstanding +
-                0.000001
-            ) {
-
-                return res.status(400).json({
-
-                    success:
-                        false,
-
-                    message:
-                        `Payment cannot exceed the invoice outstanding balance of PKR ${currentOutstanding.toLocaleString("en-PK")}.`,
-
-                    outstanding:
-                        currentOutstanding
-
-                });
-
-            }
-
+            //Excluded
 
             // ------------------------------------------------
             // ADD EMBEDDED PAYMENT
@@ -7682,80 +8432,7 @@ app.put(
             }
 
 
-            // ------------------------------------------------
-            // TOTAL OTHER PAYMENTS
-            // ------------------------------------------------
-
-            const otherPaymentsTotal =
-                (
-                    expense.paymentHistory ||
-                    []
-                ).reduce(
-
-                    (
-                        total,
-                        payment,
-                        index
-                    ) => {
-
-                        if (
-                            index ===
-                            paymentIndex
-                        ) {
-
-                            return total;
-
-                        }
-
-
-                        return total +
-                            (
-                                Number(
-                                    payment.amount
-                                ) || 0
-                            );
-
-                    },
-
-                    0
-
-                );
-
-
-            const availableForEditedPayment =
-                Math.max(
-
-                    Number(
-                        expense.amount
-                    ) -
-                    otherPaymentsTotal,
-
-                    0
-
-                );
-
-
-            if (
-                amount >
-                availableForEditedPayment +
-                0.000001
-            ) {
-
-                return res.status(400).json({
-
-                    success:
-                        false,
-
-                    message:
-                        `Payment cannot exceed the available invoice balance of PKR ${availableForEditedPayment.toLocaleString("en-PK")}.`,
-
-                    outstanding:
-                        availableForEditedPayment
-
-                });
-
-            }
-
+           
 
             // ------------------------------------------------
             // UPDATE EMBEDDED PAYMENT

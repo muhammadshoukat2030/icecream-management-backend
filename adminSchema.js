@@ -14,11 +14,68 @@ const userSchema=new mongoose.Schema({
         required:[true,'a user should have an email adress'],
          Validate:[validator.isEmail,'please provide a valid email']
         },
-        role:{
-            type:String,
-            enum:['admin'],
-            default:'user'
-        },
+        phone: {
+    type: String,
+    trim: true,
+    maxlength: [
+        30,
+        "Phone number cannot exceed 30 characters."
+    ],
+    default: ""
+},
+        role: {
+    type: String,
+    enum: ['admin', 'employee'],
+    default: 'employee',
+    required: true
+},
+
+permissions: {
+    type: [String],
+    enum: [
+        'dashboard:read',
+
+        'categories:read',
+        'categories:create',
+        'categories:update',
+        'categories:delete',
+
+        'products:read',
+        'products:create',
+        'products:update',
+        'products:delete',
+
+        'salesmen:read',
+        'salesmen:create',
+        'salesmen:update',
+        'salesmen:delete',
+
+        'suppliers:read',
+        'suppliers:create',
+        'suppliers:update',
+        'suppliers:delete',
+
+        'invoices:read',
+        'invoices:create',
+        'invoices:update',
+
+        'expenses:read',
+        'expenses:create',
+        'expenses:update',
+        'expenses:delete',
+
+        'expenseProfiles:read',
+        'expenseProfiles:create',
+        'expenseProfiles:update',
+        'expenseProfiles:delete',
+
+        'expensePayments:read',
+        'expensePayments:create',
+        'expensePayments:update',
+        'expensePayments:delete'
+    ],
+    default: []
+},
          password:{
         type:String,
         required:[true,'a user must enter password'],
