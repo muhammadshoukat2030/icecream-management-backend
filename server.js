@@ -16,7 +16,7 @@ const app = express();
 const allowedOrigins = [
     "http://127.0.0.1:5501",
     "http://localhost:5501",
-    "https://icecream-management-frontend.vercel.app",
+    "https://icecream-management-opal.vercel.app",
 ];
 
 app.use(cors({
@@ -467,6 +467,9 @@ async function calculateExpenseProfileSummary(
 // ==============================
 // LOGIN
 // ==============================
+
+// Backup APIs use the same database connection, cookies and permissions.
+require("./backups/routes")(app);
 
 app.get("/", (req, res) => {
 
@@ -964,7 +967,7 @@ app.get(
     authController.protect,
     async (req, res) => {
 
-        console.log(req);
+
 
         const allCategories =
             await dbCategories.find();

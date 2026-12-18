@@ -84,7 +84,7 @@ if (!isBcryptPassword) {
 
         // send the token
         const token=signToken(checkUser._id);
-            console.log('sending cookies',token)
+
             res.cookie('token',token,{  
 
                   httpOnly: true,
@@ -106,6 +106,17 @@ if (!isBcryptPassword) {
 // ============================================================
 
 const routePermissions = {
+    "GET /backups/generation": null,
+    "GET /backups": "__admin_only__",
+    "GET /backups/health": "__admin_only__",
+    "POST /backups": "__admin_only__",
+    "POST /backups/device": "__admin_only__",
+    "DELETE /backups/device/:id": "__admin_only__",
+    "PUT /backups/schedule": "__admin_only__",
+    "GET /backups/:id/preview": "__admin_only__",
+    "GET /backups/:id/part/:index": "__admin_only__",
+    "POST /backups/import/:upload/:index/:total": "__admin_only__",
+    "POST /backups/:id/restore": "__admin_only__",
 
     // ------------------------------
     // DASHBOARD
