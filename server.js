@@ -1,22 +1,24 @@
 const dotenv = require('dotenv');
+const path = require('path');
 
-dotenv.config();
+dotenv.config({
+    path: path.join(__dirname, 'config.env')
+});
 
 const express = require('express');
 const cors = require('cors');
 const cookieParser = require('cookie-parser');
-// const mongoose = require('mongoose');
-const connectDB = require("./db");
+const connectDB = require('./db');
+
 const app = express();
 
+const frontendURL = process.env.FRONTEND_URL;
 
-// ==============================
-// CORS
-// ==============================
+console.log("Frontend URL:", frontendURL);
 const allowedOrigins = [
     "http://127.0.0.1:5501",
     "http://localhost:5501",
-    "https://icecream-management-opal.vercel.app",
+    frontendURL,
 ];
 
 app.use(cors({
